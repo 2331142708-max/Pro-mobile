@@ -781,7 +781,7 @@
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')clearReviewPulse();if(document.visibilityState==='visible'){if(swingDialog.open){void refreshSwingQuote();void refreshSwing()}if(store.classicOpen)void refreshClassicLive()}});
   let quoteListBusy=false;
   async function refreshMarketQuotes(){
-    if(quoteListBusy||!store.snap||document.visibilityState!=='visible'||document.body.dataset.proView!=='market')return;
+    if(quoteListBusy||!store.snap||document.visibilityState!=='visible'||document.body.dataset.proView!=='market'||window.__v9UResearch?.catalog())return;
     quoteListBusy=true;
     try{
       const d=await get('/api/pro2/quotes');
@@ -803,5 +803,5 @@
       }
     }catch{if(store.snap?.priorityMode){for(const m of store.snap.symbols)if(m.priority)m.stale=true;$('live').classList.remove('good');$('live').innerHTML='<i></i>重点行情待更新';for(const el of $('markets').querySelectorAll('[data-row]')){if(!['BTCUSDT','EVAAUSDT'].includes(el.dataset.row))continue;const c=el.querySelector('.market-change');if(c){c.textContent='报价待更新';c.classList.remove('positive','negative');}}}}finally{quoteListBusy=false}
   }
-  void refresh();setInterval(refresh,3000);setInterval(refreshMarketQuotes,1000);setInterval(()=>{if(store.snap&&Date.now()-store.lastDetail>=4700)void refreshDetail()},5000);
+  void refresh();setInterval(()=>{if(!window.__v9UResearch?.catalog()||document.body.dataset.proView!=='market')void refresh();},3000);setInterval(()=>{if(window.__v9UResearch?.catalog()&&document.body.dataset.proView==='market')void refresh();},15000);setInterval(refreshMarketQuotes,1000);setInterval(()=>{if(store.snap&&Date.now()-store.lastDetail>=4700)void refreshDetail()},5000);
 })();
