@@ -26,7 +26,7 @@
     const mounted = new WeakMap();
     function attach(row) { let f = mounted.get(row); if (f && f.box.isConnected)
         return f; const side = row.querySelector('.market-side'); if (!side)
-        return null; const q = create('div', 'v9-all-quote'), qv = create('span'), qa = create('small'), vol = create('small'); q.append(qv, qa, vol); side.append(q); const box = create('div', 'v9-all-flow'), headline = create('p'), entry = create('p'), exit = create('p'), why = create('p'), evidence = create('p', 'v9-all-evidence'), bounds = create('p', 'v9-all-evidence'), rows = []; headline.style.fontWeight = '700'; box.append(headline, entry, exit); for (const seconds of [5, 10, 30]) {
+        return null; const q = create('div', 'v9-all-quote'), qv = create('span'), qa = create('small'), vol = create('small'); vol.style.minHeight='0'; q.append(qv, qa, vol); side.append(q); const box = create('div', 'v9-all-flow'), headline = create('p'), entry = create('p'), exit = create('p'), why = create('p'), evidence = create('p', 'v9-all-evidence'), bounds = create('p', 'v9-all-evidence'), rows = []; headline.style.fontWeight = '700'; box.append(headline, entry, exit); for (const seconds of [5, 10, 30]) {
         const label = create('div', 'v9-flow-label'), buy = create('span'), sell = create('span'), track = create('div', 'v9-flow-track'), b = create('span', 'v9-buy'), s = create('span', 'v9-sell');
         buy.style.color = '#16a34a';
         sell.style.color = '#dc2626';
