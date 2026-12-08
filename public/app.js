@@ -56,12 +56,13 @@
   function activeRows(){const query=store.query;const live=window.__v9UResearch?.catalog(),base=store.snap?.symbols||[];const by=new Map(base.map(m=>[m.symbol,m]));const source=live?live.map(x=>by.get(x.symbol)||{symbol:x.symbol,displaySymbol:x.symbol,exchange:'binance',exchangeLabel:'币安U本位',quoteAsset:x.quoteUnit,quoteOnly:true,standby:false,price:x.price??x.mid??x.mark,change24h:null,ready:false,quant:[],matches:[],direction:'neutral'}):base.filter(m=>m.exchange==='binance');const list=source.filter(m=>{
     if(store.exchange!=='all'&&m.exchange!==store.exchange)return false;
     if(query&&!String(m.symbol+' '+m.displaySymbol).toLowerCase().includes(query))return false;
+    if(store.filter==='history')return !!window.__v9UResearch?.daily?.(m.symbol);
     if(store.filter==='favorite')return store.favorites.has(m.symbol);
     if(store.filter==='multi')return !!window.__v9UResearch?.paper(m.symbol);
     if(store.filter==='selected')return !!window.__v9UResearch?.paper(m.symbol);
     return true;
   });
-    return list.sort((a,b)=>compareMarketRows(a,b,store.volumeSort,s=>window.__v9UResearch?.paper(s),s=>window.__v9UResearch?.turnover?.(s),store.pins));
+    return list.sort((a,b)=>{if(store.filter==='history'){const active=Number(!!window.__v9UResearch?.paper(b.symbol))-Number(!!window.__v9UResearch?.paper(a.symbol));if(active)return active;const diff=(window.__v9UResearch?.daily?.(b.symbol)?.count||0)-(window.__v9UResearch?.daily?.(a.symbol)?.count||0);if(diff)return diff;}return compareMarketRows(a,b,store.volumeSort,s=>window.__v9UResearch?.paper(s),s=>window.__v9UResearch?.turnover?.(s),store.pins);});
   }
   function marketChangeText(m){if(m.standby)return '待机中';return m.stale?(m.checked?'最近报价已核验 · 暂无新行情':'报价待更新'):m.change24h==null?'—':(m.change24h>=0?'+':'')+n(m.change24h)+'%'}
   function marketTradeText(m){if(m.standby)return '实时订阅已暂停';const t=m.trade;return t?.ready?`100万${m.quoteAsset||'USDT'}聚合成交 买 ${amount(t.buy)} / 卖 ${amount(t.sell)}`:'大额成交：'+(t?.reason||'等待成交流');}
@@ -77,23 +78,24 @@
         <button class="mini-btn star ${faved?'active':''}" data-fav="${esc(m.symbol)}" aria-label="${faved?'取消':'加入'}自选" title="${faved?'取消':'加入'}自选">${faved?'★':'☆'}</button>
         <button class="mini-btn ${pinned?'active':''}" data-pin="${esc(m.symbol)}" aria-label="${pinned?'取消蓝色置顶':'蓝色置顶'}" title="${pinned?'取消置顶':'置顶'}">${pinned?'◆':'◇'}</button>
         ${m.quant?.length?'<span class="tag blue">量化观察</span>':''}
-      </div><div class="row-meta"><span class="venue">${esc(m.exchangeLabel)}</span>${signal}</div>${m.quant?.length?'<div class="row-meta">'+m.quant.map(q=>'<span class="tag '+cls(q.observedSide)+'" title="'+esc(q.evidence)+' · '+tm(q.end)+'">'+esc(q.name)+' · '+quantSideText(q)+' · '+tm(q.end)+'</span>').join('')+'</div>':''}
+      </div><div class="row-meta"><span class="venue">${esc(m.exchangeLabel)}</span>${signal}</div><div class="v9-daily-row" style="font-size:12px;line-height:1.5" hidden></div>${m.quant?.length?'<div class="row-meta">'+m.quant.map(q=>'<span class="tag '+cls(q.observedSide)+'" title="'+esc(q.evidence)+' · '+tm(q.end)+'">'+esc(q.name)+' · '+quantSideText(q)+' · '+tm(q.end)+'</span>').join('')+'</div>':''}
       <div class="market-sub">${m.ready?'1H收盘 '+tm(m.closedAt):esc(m.reason||'待真实K线')}${diff?' · '+esc(diff):''}</div>
       <div class="market-sub" data-market-trades>${esc(coverage)}</div></div>
       <div class="market-side"><div class="market-price">${price(m.price)}</div><div class="market-change ${m.stale?'':m.change24h>=0?'positive':'negative'}">${marketChangeText(m)}</div><div class="market-dir ${cls(m.direction)}">${m.standby?'待机中':m.quoteOnly?'等待数据':direction(m.direction)}</div></div>
     </article>`;
   }
   function renderMarkets(){const btn=$('volumeSort');if(btn){const info=window.__v9UResearch?.turnoverInfo?.(),label='24h成交额 '+(store.volumeSort==='desc'?'↓':store.volumeSort==='asc'?'↑':'↕');if(btn.textContent!==label)btn.textContent=label;btn.setAttribute('aria-pressed',String(store.volumeSort!=='none'));btn.title=(info?.at?'更新于 '+tm(info.at)+(info.error?' · 上次数据':''):'等待成交额数据')+'；有效模拟计划优先';}const all=activeRows(),confirmed=all.filter(m=>window.__v9UResearch?.paper(m.symbol)).length,shown=all.slice(0,Math.max(store.max,confirmed));
-    $('resultsCount').textContent=all.length+' 个结果';const qn=$('quantNum');if(qn)qn.textContent=(window.__v9UResearch?.catalog()||[]).filter(m=>window.__v9UResearch?.paper(m.symbol)).length;$('favNum').textContent=store.favorites.size;
+    const daily=window.__v9UResearch?.dailyInfo?.(),dailyNum=$('dailyNum'),dailyStatus=$('dailyStatus');if(dailyNum)dailyNum.textContent=daily?daily.rows.length:'—';if(dailyStatus){dailyStatus.hidden=store.filter!=='history';dailyStatus.textContent=daily?'北京时间 '+daily.day+' · '+daily.rows.length+' 只合约 / '+daily.rows.reduce((n,x)=>n+x.count,0)+' 次确认 · 统计始于 '+new Date(daily.startedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' · 每日零点清零'+(daily.error?' · '+daily.error:''):'等待今日历史统计（北京时间）';} $('resultsCount').textContent=all.length+' 个结果';const qn=$('quantNum');if(qn)qn.textContent=(window.__v9UResearch?.catalog()||[]).filter(m=>window.__v9UResearch?.paper(m.symbol)).length;$('favNum').textContent=store.favorites.size;
     $('more').hidden=all.length<=store.max;$('more').textContent=`加载更多 · ${shown.length}/${all.length}`;
     const root=$('markets');
-    if(!shown.length){const message=store.filter==='favorite'?'自选为空':store.filter==='selected'||store.filter==='multi'?'暂无有效模拟信号':'等待行情目录';const existing=root.querySelector('.empty');if(!existing||existing.textContent!==message){root.replaceChildren();const e=document.createElement('div');e.className='empty';e.textContent=message;root.append(e);}return;}
+    if(!shown.length){const message=store.filter==='history'?(daily?'今日暂无已记录的确认信号':'等待今日历史数据'):store.filter==='favorite'?'自选为空':store.filter==='selected'||store.filter==='multi'?'暂无有效模拟信号':'等待行情目录';const existing=root.querySelector('.empty');if(!existing||existing.textContent!==message){root.replaceChildren();const e=document.createElement('div');e.className='empty';e.textContent=message;root.append(e);}return;}
     const old=new Map([...root.querySelectorAll(':scope > .market-row[data-row]')].map(e=>[e.dataset.row,e]));
     const keep=new Set(shown.map(m=>m.symbol));
     for(const e of [...root.children])if(!keep.has(e.dataset.row))e.remove();
     let cursor=root.firstElementChild;
     for(const m of shown){let e=old.get(m.symbol);if(!e){const t=document.createElement('template');t.innerHTML=row(m);e=t.content.firstElementChild;}
       e.classList.toggle('pinned',store.pins.has(m.symbol));e.classList.toggle('selected',store.symbol===m.symbol);
+      const hist=e.querySelector('.v9-daily-row'),record=window.__v9UResearch?.daily?.(m.symbol);if(hist){hist.hidden=!record;const label=record?'今日出现 '+record.count+' 次 · 多 '+record.up+' / 空 '+record.down+' · 最近 '+new Date(record.lastAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'';if(hist.textContent!==label)hist.textContent=label;}
       const pin=e.querySelector('[data-pin]'),fav=e.querySelector('[data-fav]');
       if(pin){const on=store.pins.has(m.symbol);pin.classList.toggle('active',on);pin.textContent=on?'◆':'◇';pin.setAttribute('aria-label',on?'取消置顶':'蓝色置顶');}
       if(fav){const on=store.favorites.has(m.symbol);fav.classList.toggle('active',on);fav.textContent=on?'★':'☆';fav.setAttribute('aria-label',on?'取消自选':'加入自选');}

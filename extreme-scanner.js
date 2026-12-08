@@ -125,7 +125,36 @@ function updatePaper(s, now, fresh, end, continuity = false) {
     s.pending = null;
     return s.paper;
 }
-function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSocket(url), log = () => { }, fetcher = globalThis.fetch } = {}) {
+function dailySignalLedger({clock=Date.now,load=()=>null,save=()=>{},log=()=>{}}={}){
+    const date=t=>new Date(t+28800000).toISOString().slice(0,10);
+    let day=date(clock()), rows=new Map(), startedAt=clock(), error='';
+    try{
+        const saved=load();
+        if(saved&&saved.day===day&&Array.isArray(saved.rows)){
+            if(Number.isFinite(saved.startedAt))startedAt=saved.startedAt;
+            for(const x of saved.rows)if(typeof x.symbol==='string'&&Number.isSafeInteger(x.count)&&x.count>0&&Number.isFinite(x.lastAt))rows.set(x.symbol,{...x});
+        }
+    }catch(e){error='历史读取失败';log('FLOWALL DAILY_READ_ERROR '+String(e.message||e));}
+    function rotate(){
+        const next=date(clock());
+        if(next>day){day=next;rows=new Map();startedAt=Date.parse(next+'T00:00:00+08:00');}
+    }
+    function snapshot(){
+        rotate();
+        return {day,startedAt,error,rows:[...rows.values()]};
+    }
+    function record(symbol,at,direction){
+        rotate();
+        if(!Number.isFinite(at)||date(at)!==day)return;
+        const old=rows.get(symbol);
+        if(old&&at<=old.lastAt)return;
+        rows.set(symbol,{symbol,count:(old?.count||0)+1,up:(old?.up||0)+(direction==='up'?1:0),down:(old?.down||0)+(direction==='down'?1:0),lastAt:at,lastDirection:direction});
+        try{save(snapshot());if(error!=='历史读取失败')error='';}catch(e){error='历史保存失败';log('FLOWALL DAILY_WRITE_ERROR '+String(e.message||e));}
+    }
+    return {record,snapshot};
+}
+function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSocket(url), log = () => { }, fetcher = globalThis.fetch, dailyLoad, dailySave } = {}) {
+    const daily=dailySignalLedger({clock,load:dailyLoad,save:dailySave,log});
     const venues = [{ id: 'binance', label: '币安U本位 · 仅加密货币', rest: 'https://fapi.binance.com/fapi/v1/exchangeInfo', base: 'wss://fstream.binance.com', prefix: '' }];
     const states = new Map(), groups = new Map();
     // Independently compare Binance server time with the local clock. Never infer clock offset from delayed WebSocket messages.
@@ -572,6 +601,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         if(current&&fresh&&qfresh&&!s.auditActive){
             s.auditActive={at:current.at};
             confirmedTotal++;
+            daily.record(s.symbol,current.at,current.direction);
             lastConfirmed={symbol:s.symbol,at:current.at,direction:current.direction,score:current.score};
             log('FLOWALL PAPER_CONFIRMED '+JSON.stringify({model:MODEL,...lastConfirmed}));
         }
@@ -618,7 +648,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, excluded: v.excluded || 0, unknown: v.unknown || 0, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
         const l = [...states.values()].filter(s => s.lagSeenLocal!==null && localNow-s.lagSeenLocal<=5000 && Number.isFinite(s.observedLag)).map(s=>s.observedLag).sort((a,b)=>a-b);
         computed = localNow;
-        cache = { paperAudit:{confirmed:confirmedTotal,invalid:invalidTotal,completed:completedTotal,last:lastConfirmed,stages}, volume24h:{at:volumeAt,count:symbols.filter(x=>x.quoteVolume24h!==null).length,error:volumeError}, timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0),repairPending:[...states.values()].filter(s=>s.repair).length,repairOK,repairFailed,repairFills,repairError, reconnectCount,lastDisconnect,reconnectReasons,handoffCount,shadowFailures,shadowActive:!!shadowOwner,loopDelayMs,loopMaxMs,openGroups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size, channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
+        cache = { dailySignals:daily.snapshot(), paperAudit:{confirmed:confirmedTotal,invalid:invalidTotal,completed:completedTotal,last:lastConfirmed,stages}, volume24h:{at:volumeAt,count:symbols.filter(x=>x.quoteVolume24h!==null).length,error:volumeError}, timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0),repairPending:[...states.values()].filter(s=>s.repair).length,repairOK,repairFailed,repairFills,repairError, reconnectCount,lastDisconnect,reconnectReasons,handoffCount,shadowFailures,shadowActive:!!shadowOwner,loopDelayMs,loopMaxMs,openGroups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size, channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
         return cache;
     }
     function snapshot() { const now = clock(); return cache && now - computed < 750 ? cache : compute(now); }

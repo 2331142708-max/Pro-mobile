@@ -428,7 +428,8 @@ function openAlignedStudy(file){
 }
 const alignedStudy=openAlignedStudy(path.join(dataPath,'aligned-1h-pattern-review-v1.json'));
 
-const extremeScanner=createExtremeScanner({binance:BINANCE,okx:OKX,log});
+const dailySignalFile=path.join(dataPath,'extreme-daily-signals-v1.json');
+const extremeScanner=createExtremeScanner({binance:BINANCE,okx:OKX,log,dailyLoad:()=>{try{return JSON.parse(fs.readFileSync(dailySignalFile,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}},dailySave:state=>{fs.mkdirSync(dataPath,{recursive:true});const tmp=dailySignalFile+'.tmp';fs.writeFileSync(tmp,JSON.stringify(state),{mode:0o600});fs.renameSync(tmp,dailySignalFile);}});
 const hft60=createHft60({symbols:LIVE_SYMBOLS,file:path.join(dataPath,'hft60-research-v1.json'),log});
 const pro2Trades=createPro2Trades({markets:MARKETS,log,stopped:()=>stop,onTrade:(symbol,price,at,side,amount)=>{try{hft60.onTrade(symbol,price,at,side,amount)}catch(e){log('HFT60_TRADE_ERROR '+String(e.message||e).slice(0,100))}if(symbol==='BTCUSDT'){shortStudy.onTrade(symbol,price,at,side,amount);horizonAudit.trade(symbol,price,at)}}});
 
