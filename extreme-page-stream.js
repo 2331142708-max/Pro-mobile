@@ -5,7 +5,7 @@ function pageSnapshot(snap,params){
  const wanted=new Set(String(params.get('symbols')||'').slice(0,4096).split(',').filter(Boolean).slice(0,48));
  const venues=(snap.venues||[]).map(v=>{
   const rows=v.symbols||[];
-  return {...v,catalogSymbols:rows.map(x=>[x.symbol,x.quoteUnit]),symbols:rows.filter((x,i)=>wanted.has(x.symbol)||(!wanted.size&&i<24)||(x.paper&&x.paper.state==='active'))};
+  return {...v,catalogSymbols:rows.map(x=>[x.symbol,x.quoteUnit]),symbols:rows.filter((x,i)=>wanted.has(x.symbol)||(!wanted.size&&i<24)||(x.fresh&&x.bookFresh&&x.paper&&x.paper.state==='active'))};
  });
  return {...snap,venues,signals:[],recent:[],pageMode:true};
 }
