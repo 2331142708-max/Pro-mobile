@@ -72,7 +72,7 @@
       <div class="market-side"><div class="market-price">${price(m.price)}</div><div class="market-change ${m.stale?'':m.change24h>=0?'positive':'negative'}">${marketChangeText(m)}</div><div class="market-dir ${cls(m.direction)}">${m.standby?'待机中':m.quoteOnly?'等待数据':direction(m.direction)}</div></div>
     </article>`;
   }
-  function renderMarkets(){const all=activeRows(),shown=all.slice(0,store.max);
+  function renderMarkets(){const all=activeRows(),confirmed=all.filter(m=>window.__v9UResearch?.paper(m.symbol)).length,shown=all.slice(0,Math.max(store.max,confirmed));
     $('resultsCount').textContent=all.length+' 个结果';const qn=$('quantNum');if(qn)qn.textContent=(window.__v9UResearch?.catalog()||[]).filter(m=>window.__v9UResearch?.paper(m.symbol)).length;$('favNum').textContent=store.favorites.size;
     $('more').hidden=all.length<=store.max;$('more').textContent=`加载更多 · ${shown.length}/${all.length}`;
     const root=$('markets');
