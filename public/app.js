@@ -24,41 +24,40 @@
     store.favorites.add(symbol);const m=store.snap?.symbols?.find(x=>x.symbol===symbol);
     store.favoriteMeta[symbol]={at:Date.now(),price:m?.price||0,direction:m?.direction||'neutral',names:m?.matches?.flatMap(x=>x.names||[]).slice(0,4)||[]};
   }delete store.favoriteDiff[symbol];save();renderMarkets();renderDetail()}
-  async function get(url){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),13000);
+  async function get(url){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),url==="/api/pro2/snapshot"?60000:13000);
     try{const res=await fetch(url,{cache:'no-store',signal:controller.signal});if(res.status===401){window.location.replace('/login');throw Error('登录已失效')}if(!res.ok)throw Error('HTTP '+res.status);return await res.json()}finally{clearTimeout(timer)}}
   function renderOverview(){const s=store.snap;if(!s)return;const c=s.counts;
     $('totalCount').textContent=(s.catalog?.count??c.eligible).toLocaleString();$('upCount').textContent=c.up;$('downCount').textContent=c.down;$('multiCount').textContent=c.multiple;
     $('readyHero').textContent=c.ready.toLocaleString();$('totalHero').textContent=c.eligible.toLocaleString();
     $('scanProgress').style.width=(c.eligible?Math.min(100,c.ready/c.eligible*100):0)+'%';
     $('scanHint').textContent=`已获取 ${c.loaded} 份 1H 历史 · 通过收盘完整性检查 ${c.ready} 份`;
-    $('updated').textContent=tm(s.serverTime);$('live').classList.toggle('good',c.eligible>0);
-    $('live').innerHTML='<i></i>'+(c.eligible?'行情接口在线':'等待行情目录');
+    $('updated').textContent=tm(s.serverTime);const online=s.priorityMode?s.symbols.filter(x=>x.priority&&!x.stale).length===2:c.eligible>0; $('live').classList.toggle('good',online);
+    $('live').innerHTML='<i></i>'+(online?'重点行情在线':s.priorityMode?'重点行情待更新':'等待行情目录');
     $('notice').classList.toggle('warning',c.ready===0);
-    $('noticeText').textContent='全部行情 '+(s.catalog?.count??c.eligible)+' 个 · 研究合约 '+c.ready+'/'+c.eligible+' 个已就绪。全部合约逐批加载1H研究；成交流分组持续订阅。'+(s.catalog?.venues||[]).filter(v=>v.error||!v.at||s.serverTime-v.at>45000).map(v=>' '+v.label+'目录待更新。').join('');
+    $('noticeText').textContent=s.priorityMode?'重点合约 BTCUSDT / EVAAUSDT · 其他合约待机 · 仅使用已确认数据；报价超时标记待更新。':'全部行情 '+(s.catalog?.count??c.eligible)+' 个 · 研究合约 '+c.ready+'/'+c.eligible+' 个已就绪。全部合约逐批加载1H研究；成交流分组持续订阅。'+(s.catalog?.venues||[]).filter(v=>v.error||!v.at||s.serverTime-v.at>45000).map(v=>' '+v.label+'目录待更新。').join('');
     const v=s.verification||{};
     $('alignment').textContent=v.samples>=30?`${n(100*v.aligned/v.samples,1)}%`:'样本不足';
     $('sampleCount').textContent=v.samples||0;$('pendingCount').textContent=v.pending||0;
     $('favNum').textContent=store.favorites.size;
   }
-  function activeRows(){const query=store.query;const list=(store.snap?.symbols||[]).filter(m=>{
+  function activeRows(){const query=store.query;const live=window.__v9UResearch?.catalog(),base=store.snap?.symbols||[];const by=new Map(base.map(m=>[m.symbol,m]));const source=live?live.map(x=>by.get(x.symbol)||{symbol:x.symbol,displaySymbol:x.symbol,exchange:'binance',exchangeLabel:'币安U本位',quoteAsset:x.quoteUnit,quoteOnly:true,standby:false,price:x.price??x.mid??x.mark,change24h:null,ready:false,quant:[],matches:[],direction:'neutral'}):base.filter(m=>m.exchange==='binance');const list=source.filter(m=>{
     if(store.exchange!=='all'&&m.exchange!==store.exchange)return false;
     if(query&&!String(m.symbol+' '+m.displaySymbol).toLowerCase().includes(query))return false;
     if(store.filter==='favorite')return store.favorites.has(m.symbol);
-    if(store.filter==='multi')return m.multi;
-    if(store.filter==='selected')return !!m.quant?.length;
+    if(store.filter==='multi')return !!window.__v9UResearch?.paper(m.symbol);
+    if(store.filter==='selected')return !!window.__v9UResearch?.paper(m.symbol);
     return true;
   });
-    const sort=(a,b)=>Number(store.pins.has(b.symbol))-Number(store.pins.has(a.symbol))||
-      (store.filter==='selected'?(b.quant?.length||0)-(a.quant?.length||0):Number(b.selected)-Number(a.selected))||Number(b.ready)-Number(a.ready)||
-      Number(b.multi)-Number(a.multi)||(b.quoteVolume24h||0)-(a.quoteVolume24h||0);
+    const sort=(a,b)=>{const pa=window.__v9UResearch?.paper(a.symbol),pb=window.__v9UResearch?.paper(b.symbol);return Number(!!pb)-Number(!!pa)||(pb?.at||0)-(pa?.at||0)||Number(store.pins.has(b.symbol))-Number(store.pins.has(a.symbol))||
+      String(a.symbol).localeCompare(String(b.symbol));};
     return list.sort(sort);
   }
-  function marketChangeText(m){return m.stale?(m.checked?'最近报价已核验 · 暂无新行情':'报价待更新'):m.change24h==null?'—':(m.change24h>=0?'+':'')+n(m.change24h)+'%'}
-  function marketTradeText(m){const t=m.trade;return t?.ready?`100万${m.quoteAsset||'USDT'}聚合成交 买 ${amount(t.buy)} / 卖 ${amount(t.sell)}`:'大额成交：'+(t?.reason||'等待成交流');}
+  function marketChangeText(m){if(m.standby)return '待机中';return m.stale?(m.checked?'最近报价已核验 · 暂无新行情':'报价待更新'):m.change24h==null?'—':(m.change24h>=0?'+':'')+n(m.change24h)+'%'}
+  function marketTradeText(m){if(m.standby)return '实时订阅已暂停';const t=m.trade;return t?.ready?`100万${m.quoteAsset||'USDT'}聚合成交 买 ${amount(t.buy)} / 卖 ${amount(t.sell)}`:'大额成交：'+(t?.reason||'等待成交流');}
   function quantSideText(q){return q.observedSide==='up'?'历史偏多':q.observedSide==='down'?'历史偏空':'方向未定'}
   function row(m){const pinned=store.pins.has(m.symbol),faved=store.favorites.has(m.symbol),name=m.displaySymbol||m.symbol;
     const tags=m.matches?.flatMap(h=>h.names.slice(0,3).map(x=>`<span class="tag ${cls(h.direction)}">${esc(x)}</span>`))||[];
-    const signal=tags.length?tags.slice(0,4).join(''):'<span class="tag">'+(m.quoteOnly?'公开行情':m.ready?'未命中形态':'待1H数据')+'</span>';
+    const signal=tags.length?tags.slice(0,4).join(''):'<span class="tag">'+(m.standby?'待机中':m.quoteOnly?'等待数据':m.ready?'未命中形态':'待1H数据')+'</span>';
     const meta=store.favoriteMeta[m.symbol],diff=meta?.price>0&&m.price>0?`收藏价 ${price(meta.price)} · 变化 ${n((m.price/meta.price-1)*100,2)}%`:'';
     const trade=m.trade;
     const coverage=marketTradeText(m);
@@ -70,15 +69,27 @@
       </div><div class="row-meta"><span class="venue">${esc(m.exchangeLabel)}</span>${signal}</div>${m.quant?.length?'<div class="row-meta">'+m.quant.map(q=>'<span class="tag '+cls(q.observedSide)+'" title="'+esc(q.evidence)+' · '+tm(q.end)+'">'+esc(q.name)+' · '+quantSideText(q)+' · '+tm(q.end)+'</span>').join('')+'</div>':''}
       <div class="market-sub">${m.ready?'1H收盘 '+tm(m.closedAt):esc(m.reason||'待真实K线')}${diff?' · '+esc(diff):''}</div>
       <div class="market-sub" data-market-trades>${esc(coverage)}</div></div>
-      <div class="market-side"><div class="market-price">${price(m.price)}</div><div class="market-change ${m.stale?'':m.change24h>=0?'positive':'negative'}">${marketChangeText(m)}</div><div class="market-dir ${cls(m.direction)}">${m.quoteOnly?'仅行情':direction(m.direction)}</div></div>
+      <div class="market-side"><div class="market-price">${price(m.price)}</div><div class="market-change ${m.stale?'':m.change24h>=0?'positive':'negative'}">${marketChangeText(m)}</div><div class="market-dir ${cls(m.direction)}">${m.standby?'待机中':m.quoteOnly?'等待数据':direction(m.direction)}</div></div>
     </article>`;
   }
   function renderMarkets(){const all=activeRows(),shown=all.slice(0,store.max);
-    $('resultsCount').textContent=all.length+' 个结果';const qn=$('quantNum');if(qn)qn.textContent=(store.snap?.symbols||[]).filter(m=>m.quant?.length).length;$('favNum').textContent=store.favorites.size;
+    $('resultsCount').textContent=all.length+' 个结果';const qn=$('quantNum');if(qn)qn.textContent=(window.__v9UResearch?.catalog()||[]).filter(m=>window.__v9UResearch?.paper(m.symbol)).length;$('favNum').textContent=store.favorites.size;
     $('more').hidden=all.length<=store.max;$('more').textContent=`加载更多 · ${shown.length}/${all.length}`;
-    $('markets').innerHTML=shown.length?shown.map(row).join(''):
-      `<div class="empty">${store.filter==='favorite'?'自选为空，请在全部合约旁点击☆。':store.filter==='selected'?'暂无符合条件的已结束量化观察；等待真实数据积累。':store.filter==='all'&&!store.snap?.symbols?.length?'正在加载真实合约目录…':'没有符合筛选条件的合约；这不表示一定不会涨跌。'}</div>`;
+    const root=$('markets');
+    if(!shown.length){const message=store.filter==='favorite'?'自选为空':store.filter==='selected'||store.filter==='multi'?'暂无有效模拟信号':'等待行情目录';const existing=root.querySelector('.empty');if(!existing||existing.textContent!==message){root.replaceChildren();const e=document.createElement('div');e.className='empty';e.textContent=message;root.append(e);}return;}
+    const old=new Map([...root.querySelectorAll(':scope > .market-row[data-row]')].map(e=>[e.dataset.row,e]));
+    const keep=new Set(shown.map(m=>m.symbol));
+    for(const e of [...root.children])if(!keep.has(e.dataset.row))e.remove();
+    let cursor=root.firstElementChild;
+    for(const m of shown){let e=old.get(m.symbol);if(!e){const t=document.createElement('template');t.innerHTML=row(m);e=t.content.firstElementChild;}
+      e.classList.toggle('pinned',store.pins.has(m.symbol));e.classList.toggle('selected',store.symbol===m.symbol);
+      const pin=e.querySelector('[data-pin]'),fav=e.querySelector('[data-fav]');
+      if(pin){const on=store.pins.has(m.symbol);pin.classList.toggle('active',on);pin.textContent=on?'◆':'◇';pin.setAttribute('aria-label',on?'取消置顶':'蓝色置顶');}
+      if(fav){const on=store.favorites.has(m.symbol);fav.classList.toggle('active',on);fav.textContent=on?'★':'☆';fav.setAttribute('aria-label',on?'取消自选':'加入自选');}
+      if(e!==cursor)root.insertBefore(e,cursor); cursor=e.nextElementSibling;
+    }
   }
+  window.addEventListener('v9-u-research-order',renderMarkets);
   function renderAlerts(){const alerts=store.snap?.alerts||[];
     $('alerts').innerHTML=alerts.length?alerts.slice(0,15).map(a=>`<div class="alert-item"><span class="tag ${cls(a.direction)}">${direction(a.direction)}</span><strong>${esc(a.displaySymbol||a.symbol)}</strong><span>${(a.names||[]).map(esc).join('、')}</span><small>1H 收盘 ${tm(a.closedAt)} · 观测 ${tm(a.observedAt)} · ${a.result?('下一根1H变动 '+n(a.result.change,2)+'%'):'下一根1H结果待检查'}</small></div>`).join(''):
       '<div class="empty">目前没有真实已收盘1H形态记录，等待数据积累。</div>';
@@ -369,8 +380,10 @@
   async function refreshDetail(){const symbol=store.symbol;
     try{const detail=await get('/api/pro2/detail?symbol='+encodeURIComponent(symbol));if(symbol!==store.symbol)return;store.detail=detail;store.lastDetail=Date.now();renderDetail()}
     catch(e){$('detailLabel').textContent='详情读取失败';console.warn(e)}}
+  let priorityCatalogAt=0;
   async function refresh(){if(store.fetching)return;store.fetching=true;
-    try{const data=await get('/api/pro2/snapshot');if(!data||data.intervalMinutes!==60)throw Error('返回的不是1小时信号接口');
+    try{const compact=store.snap?.priorityMode&&store.snap?.catalog?.venues?.every(v=>v.at>0&&!v.error)&&Date.now()-priorityCatalogAt<300000;const data=await get('/api/pro2/snapshot'+(compact?'?priority=1':''));if(!data||data.intervalMinutes!==60)throw Error('返回的不是1小时信号接口');
+      if(data.compact){data.symbols=[...data.symbols,...(store.snap?.symbols||[]).filter(x=>x.standby)];}else priorityCatalogAt=Date.now();
       store.snap=data;store.errors=0;
       if(!data.symbols.some(x=>!x.quoteOnly&&x.symbol===store.symbol)&&data.symbols.some(x=>!x.quoteOnly)){store.symbol=data.symbols.find(x=>!x.quoteOnly&&x.symbol==='BTCUSDT')?.symbol||data.symbols.find(x=>!x.quoteOnly).symbol;store.lastDetail=0}
       renderOverview();renderMarkets();renderAlerts();
@@ -385,7 +398,7 @@
   $('more').addEventListener('click',()=>{store.max+=100;renderMarkets()});
   $('markets').addEventListener('click',e=>{const pin=e.target.closest('[data-pin]');if(pin){e.stopPropagation();togglePin(pin.dataset.pin);return}
     const fav=e.target.closest('[data-fav]');if(fav){e.stopPropagation();toggleFavorite(fav.dataset.fav);return}
-    const item=e.target.closest('[data-row]');if(!item)return;const market=store.snap?.symbols?.find(x=>x.symbol===item.dataset.row);if(market?.quoteOnly){toast('合约详情正在接入，请稍后重试');return}store.symbol=item.dataset.row;store.lastDetail=0;renderMarkets();
+    const item=e.target.closest('[data-row]');if(!item)return;const market=store.snap?.symbols?.find(x=>x.symbol===item.dataset.row);if(market?.quoteOnly){toast(market.standby?'该合约待机中':'合约详情正在接入，请稍后重试');return}store.symbol=item.dataset.row;store.lastDetail=0;renderMarkets();
     openNewDetail();
   
   });
@@ -776,9 +789,10 @@
       const by=new Map(d.rows.map(x=>[x.symbol,x]));
       for(const m of store.snap.symbols){
         const q=by.get(m.symbol);if(!q)continue;
-        if(q.priceAt>=(m.priceAt||0)){m.price=q.price;m.priceAt=q.priceAt;m.change24h=q.change24h;m.stale=q.stale;}
+        if(q.priceAt>=(m.priceAt||0)){m.price=q.price;m.priceAt=q.priceAt;m.change24h=q.change24h;}m.stale=q.stale;
         m.checked=q.checked;m.trade=q.trade;m.quoteVolume24h=q.quoteVolume24h;
       }
+      if(store.snap.priorityMode){const online=store.snap.symbols.filter(x=>x.priority&&!x.stale).length===2;$('live').classList.toggle('good',online);$('live').innerHTML='<i></i>'+(online?'重点行情在线':'重点行情待更新');}
       const markets=new Map(store.snap.symbols.map(m=>[m.symbol,m]));
       for(const el of $('markets').querySelectorAll('[data-row]')){
         const m=markets.get(el.dataset.row);if(!m)continue;
@@ -787,7 +801,7 @@
         const flow=el.querySelector('[data-market-trades]');if(flow)flow.textContent=marketTradeText(m);
         if(change){change.textContent=marketChangeText(m);change.classList.toggle('positive',!m.stale&&m.change24h>=0);change.classList.toggle('negative',!m.stale&&m.change24h<0);}
       }
-    }catch{}finally{quoteListBusy=false}
+    }catch{if(store.snap?.priorityMode){for(const m of store.snap.symbols)if(m.priority)m.stale=true;$('live').classList.remove('good');$('live').innerHTML='<i></i>重点行情待更新';for(const el of $('markets').querySelectorAll('[data-row]')){if(!['BTCUSDT','EVAAUSDT'].includes(el.dataset.row))continue;const c=el.querySelector('.market-change');if(c){c.textContent='报价待更新';c.classList.remove('positive','negative');}}}}finally{quoteListBusy=false}
   }
-  void refresh();setInterval(refresh,9000);setInterval(refreshMarketQuotes,2000);setInterval(()=>{if(store.snap&&Date.now()-store.lastDetail>=4700)void refreshDetail()},5000);
+  void refresh();setInterval(refresh,3000);setInterval(refreshMarketQuotes,1000);setInterval(()=>{if(store.snap&&Date.now()-store.lastDetail>=4700)void refreshDetail()},5000);
 })();

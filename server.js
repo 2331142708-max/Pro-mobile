@@ -11,12 +11,17 @@ const {createReviewHistory}=require('./forward-review');
 const {VERSION:RULE_VERSION,binanceBar,receiveBars,analyze,buySell,startPatternFeed}=require('./pattern-feed');
 const {createPro2}=require('./pro2-engine');
 const {createPro2Trades}=require('./pro2-trades');
+const {createResearch:createHft60}=require('./hft60-research');
+const hft60Page=require('./hft60-page');
+const {createExtremeScanner}=require('./extreme-scanner');
 
 const PORT=Number(process.env.PORT||3088);
 const ENABLE_LEGACY=false; // Five-contract mode: no legacy scanning or paper polling.
 const FIVE_SYMBOLS=Object.freeze(['BTCUSDT','BTCUSDC','ETHUSDT','ETHUSDC','ZECUSDT']);
 const allowedSymbol=s=>FIVE_SYMBOLS.includes(s);
-const researchSymbols=[...FIVE_SYMBOLS];
+const LIVE_SYMBOLS=Object.freeze(['BTCUSDT','EVAAUSDT']);
+const isLiveSymbol=s=>LIVE_SYMBOLS.includes(s);
+const researchSymbols=[...LIVE_SYMBOLS];
 const BINANCE=(process.env.BINANCE_BASE||'https://fapi.binance.com').replace(/\/$/,'');
 const OKX=(process.env.OKX_BASE||'https://www.okx.com').replace(/\/$/,'');
 const BINANCE_WS='wss://fstream.binance.com/market/stream?streams=';
@@ -423,7 +428,9 @@ function openAlignedStudy(file){
 }
 const alignedStudy=openAlignedStudy(path.join(dataPath,'aligned-1h-pattern-review-v1.json'));
 
-const pro2Trades=createPro2Trades({markets:MARKETS,log,stopped:()=>stop,onTrade:(symbol,price,at,side,amount)=>{if(symbol==='BTCUSDT'){shortStudy.onTrade(symbol,price,at,side,amount);horizonAudit.trade(symbol,price,at)}}});
+const extremeScanner=createExtremeScanner({binance:BINANCE,okx:OKX,log});
+const hft60=createHft60({symbols:LIVE_SYMBOLS,file:path.join(dataPath,'hft60-research-v1.json'),log});
+const pro2Trades=createPro2Trades({markets:MARKETS,log,stopped:()=>stop,onTrade:(symbol,price,at,side,amount)=>{try{hft60.onTrade(symbol,price,at,side,amount)}catch(e){log('HFT60_TRADE_ERROR '+String(e.message||e).slice(0,100))}if(symbol==='BTCUSDT'){shortStudy.onTrade(symbol,price,at,side,amount);horizonAudit.trade(symbol,price,at)}}});
 
 // Retain observed SSR events, not future trade signals. The 60-second window
 // measures the outcome, rather than extending validity of the original rule.
@@ -521,7 +528,7 @@ const swingFollow=openSwingFollow(path.join(dataPath,'ssr-follow-v1.json'),resea
 let signalLabTimer=null;
 function scanSignalLab(){
   if(stop)return;
-  try{const now=Date.now();alignedStudy.flush();horizonAudit.sweep(now);shortStudy.scan(now);for(const symbol of researchSymbols){if(!MARKETS.has(symbol)||(!allowedSymbol(symbol)&&!pro2Trades.getLatestPrint(symbol)))continue;const view=pro2Trades.getSwing(symbol);swingFollow.observe(symbol,view,now)}}
+  try{const now=Date.now();try{hft60.tick(symbol=>{const m=MARKETS.get(symbol),info=publicCatalog.get('binance');const row=info?.info?.symbols?.find(x=>x.symbol===symbol);return m&&row&&row.status==='TRADING'&&now-(info?.at||0)<600000&&now-(m.priceAt||0)<15000?{type:m.contractType,quote:m.quoteAsset,volume:m.quoteVolume24h,onboard:Number(row.onboardDate)}:null},now)}catch(e){log('HFT60_TICK_ERROR '+String(e.message||e).slice(0,100))}alignedStudy.flush();horizonAudit.sweep(now);shortStudy.scan(now);for(const symbol of researchSymbols){if(!MARKETS.has(symbol)||(!allowedSymbol(symbol)&&!pro2Trades.getLatestPrint(symbol)))continue;const view=pro2Trades.getSwing(symbol);swingFollow.observe(symbol,view,now)}}
   catch(e){log('SIGNAL_LAB_SCAN '+String(e.message||e).slice(0,120))}
 }
 
@@ -565,11 +572,11 @@ async function initBinance(){
  try{
   const [info,tickers]=await Promise.all([
    json(BINANCE+'/fapi/v1/exchangeInfo',18000),
-   Promise.allSettled(FIVE_SYMBOLS.map(symbol=>json(BINANCE+'/fapi/v1/ticker/24hr?symbol='+symbol,12000))).then(rows=>rows.filter(x=>x.status==='fulfilled').map(x=>x.value))
+   Promise.allSettled(LIVE_SYMBOLS.map(symbol=>json(BINANCE+'/fapi/v1/ticker/24hr?symbol='+symbol,12000))).then(rows=>rows.filter(x=>x.status==='fulfilled').map(x=>x.value))
   ]);
   const by=new Map((Array.isArray(tickers)?tickers:[]).map(x=>[x.symbol,x]));
   for(const x of info.symbols||[]){
-   if(!allowedSymbol(x.symbol)||x.status!=='TRADING'||!x.contractType||x.contractType==='NONE')continue;
+   if(!isLiveSymbol(x.symbol)||x.status!=='TRADING'||!x.contractType||x.contractType==='NONE')continue;
    const t=by.get(x.symbol)||{},px=safeNumber(t.lastPrice),key=x.symbol;
    let m=MARKETS.get(key);
    if(!m){m=newMarket(key,px,safeNumber(t.quoteVolume));MARKETS.set(key,m)}
@@ -602,10 +609,10 @@ function applyMarketTicker(exchange,t,now=Date.now()){
   return true;
 }
 function connectMarketQuotes(exchange){
-  if(stop||quoteStreams.has(exchange))return;
+  if(stop||exchange!=='binance'||quoteStreams.has(exchange))return;
   let ws;
   try{
-    ws=new WebSocket(exchange==='coin'?'wss://dstream.binance.com/stream?streams=!miniTicker@arr':BINANCE_WS+'!miniTicker@arr');
+    ws=new WebSocket(BINANCE_WS+LIVE_SYMBOLS.map(s=>s.toLowerCase()+'@miniTicker').join('/'));
   }catch(e){if(!stop)setTimeout(()=>connectMarketQuotes(exchange),7000).unref();return}
   const ctx={ws,openedAt:0,lastPacketAt:Date.now()};
   quoteStreams.set(exchange,ctx);
@@ -634,22 +641,18 @@ function connectMarketQuotes(exchange){
     if(!stop)setTimeout(()=>connectMarketQuotes(exchange),6000).unref();
   });
 }
-function connectBinanceWS(){connectMarketQuotes('binance');connectMarketQuotes('coin')}
+function connectBinanceWS(){connectMarketQuotes('binance')}
 function updateBook(m,bid,ask,at){
   if(+bid>0&&+ask>=+bid&&at>=(m.book?.at||0))m.book={bid:+bid,ask:+ask,at};
 }
 let booksPending=false;
 async function refreshBinanceBooks(){
-  if(booksPending||stop)return;
-  booksPending=true;
-  try{
-    await Promise.allSettled(catalogVenues.map(async v=>{
-      const list=await json(v.base+v.api+'/ticker/bookTicker',10000);
-      if(!Array.isArray(list))return;
-      for(const row of list){const m=MARKETS.get(v.prefix+row.symbol),at=safeNumber(row.time);
-        if(m&&at&&Math.abs(Date.now()-at)<30000){updateBook(m,row.bidPrice,row.askPrice,at);quantBook(m,row,at);}}
-    }));
-  }finally{booksPending=false;}
+  if(booksPending||stop)return;booksPending=true;
+  try{await Promise.allSettled(LIVE_SYMBOLS.filter(s=>MARKETS.has(s)).map(async s=>{
+    const row=await json(BINANCE+'/fapi/v1/ticker/bookTicker?symbol='+encodeURIComponent(s),5000);
+    const m=MARKETS.get(s),at=safeNumber(row.time);
+    if(m&&row.symbol===s&&at&&Math.abs(Date.now()-at)<30000){updateBook(m,row.bidPrice,row.askPrice,at);quantBook(m,row,at);}
+  }));}finally{booksPending=false}
 }
 function selectCandidate(m,scan,twenty,now){
   if(!twenty?.reviewed||m.review?.status!=='passed')return null;
@@ -1709,24 +1712,20 @@ function catalogRows(venue,info,tickers,t){
 async function refreshPublicCatalog(){
   if(stop||catalogBusy)return;catalogBusy=true;
   try{await Promise.all(catalogVenues.map(async v=>{
-    const prev=publicCatalog.get(v.key),t=Date.now();
+    const prev=publicCatalog.get(v.key);
     try{
-      const info=prev?.info&&t-prev.infoAt<300000?prev.info:await json(v.base+v.api+'/exchangeInfo',10000);
-      const tick=await json(v.base+v.api+'/ticker/24hr',10000),now=Date.now();
-      const rows=catalogRows(v,info,tick,now);
+      const info=await json(v.base+v.api+'/exchangeInfo',10000),now=Date.now();
+      const rows=catalogRows(v,info,[],now);
       if(!rows.length)throw Error('empty trading catalog');
-      publicCatalog.set(v.key,{info,infoAt:info===prev?.info?prev.infoAt:now,rows,at:now,error:false});
-      const active=new Set(rows.map(x=>x.symbol));
-      for(const x of rows){
-        let m=MARKETS.get(x.symbol);
-        if(!m){m=newMarket(x.symbol,x.price||0,x.quoteVolume24h);m.priceAt=0;MARKETS.set(x.symbol,m)}
-        m.exchange=x.exchange;m.exchangeLabel=x.exchangeLabel;m.apiSymbol=x.displaySymbol;m.displaySymbol=x.displaySymbol;m.quoteAsset=x.quoteAsset;m.contractType=x.contractType;m.contractSize=x.contractSize;
-        if(x.price>0&&x.priceAt>0&&x.priceAt<=now+1000){m.quoteCheckedAt=now;if(x.priceAt>=(m.priceAt||0)){m.price=x.price;m.priceAt=x.priceAt}}
-        if(Number.isFinite(x.change24h))m.change24h=x.change24h;
-        m.quoteVolume24h=x.quoteVolume24h||m.quoteVolume24h||0;
-        if(!researchSymbols.includes(x.symbol))researchSymbols.push(x.symbol);
+      publicCatalog.set(v.key,{info,infoAt:now,rows,at:now,error:false});
+      if(v.key==='binance'){
+        for(const x of rows.filter(x=>isLiveSymbol(x.symbol))){
+          let m=MARKETS.get(x.symbol);
+          if(!m){m=newMarket(x.symbol,0,0);m.priceAt=0;MARKETS.set(x.symbol,m)}
+          m.exchange=x.exchange;m.exchangeLabel=x.exchangeLabel;m.apiSymbol=x.displaySymbol;m.displaySymbol=x.displaySymbol;m.quoteAsset=x.quoteAsset;m.contractType=x.contractType;m.contractSize=x.contractSize;
+        }
+        for(const symbol of LIVE_SYMBOLS)if(!rows.some(x=>x.symbol===symbol)){MARKETS.delete(symbol);log('PRIORITY_NOT_TRADING '+symbol);}
       }
-      for(const [key,m] of MARKETS){if(m.exchange===(v.key==='binance_coin'?'coin':'binance')&&!allowedSymbol(key)&&!active.has(key)){MARKETS.delete(key);const i=researchSymbols.indexOf(key);if(i>=0)researchSymbols.splice(i,1)}}
     }catch{publicCatalog.set(v.key,{...prev,error:true});}
   }));}finally{catalogBusy=false}
 }
@@ -1799,7 +1798,7 @@ async function sampleQuantExtra(){
     const results=await Promise.allSettled(tasks),old=quantExtra.get(m.symbol)||{},next={...old};
     if(results[0]?.status==='fulfilled'){
       const row=results[0].value,at=Number(row.T||row.E);
-      if(at>0&&Math.abs(Date.now()-at)<60000)next.depth={at,tag:quantDepthReview(row,at)};
+      if(at>0&&Math.abs(Date.now()-at)<60000){next.depth={at,tag:quantDepthReview(row,at)};try{hft60.onBook(m.symbol,row,at)}catch(e){log('HFT60_BOOK_ERROR '+String(e.message||e).slice(0,100))}}
     }
     if(results[1]?.status==='fulfilled'){const tag=quantOIReview(results[1].value,end);next.oi={at:tag?.end||end,tag}}
     quantExtra.set(m.symbol,next);
@@ -1839,7 +1838,7 @@ function quantLink(m,end,code){
 }
 function connectQuantLiq(ex){
   if(stop||quantSockets.has(ex))return;
-  let ws;try{ws=new WebSocket(ex==='coin'?'wss://dstream.binance.com/ws/!forceOrder@arr':'wss://fstream.binance.com/market/ws/!forceOrder@arr')}catch{return}
+  let ws;try{ws=new WebSocket(ex==='coin'?'wss://dstream.binance.com/ws/!forceOrder@arr':BINANCE_WS+LIVE_SYMBOLS.map(s=>s.toLowerCase()+'@forceOrder').join('/'))}catch{return}
   quantSockets.set(ex,ws);
   ws.addEventListener('message',event=>{if(stop||quantSockets.get(ex)!==ws)return;try{
     const data=JSON.parse(String(event.data)),d=data.data||data;
@@ -1873,12 +1872,12 @@ async function sampleQuantRatios(){
 async function sampleQuantHistory(){
   if(stop||quantBusy)return;quantBusy=true;
   try{
-    connectQuantLiq('binance');connectQuantLiq('coin');
+    connectQuantLiq('binance');
     for(const m of MARKETS.values())if(m.exchange==='binance')quantQuoteSample('f:'+m.symbol,m.price,m.priceAt);
     await Promise.allSettled([
       sampleQuantFunding(),
-      json('https://api.binance.com/api/v3/ticker/24hr',8000).then(rows=>{if(Array.isArray(rows))for(const x of rows)if(x.symbol?.endsWith('USDT'))quantQuoteSample('s:'+x.symbol,Number(x.lastPrice),Number(x.closeTime))}),
-      json(OKX+'/api/v5/market/tickers?instType=SWAP',8000).then(res=>{if(Array.isArray(res?.data))for(const x of res.data)if(x.instId?.endsWith('-USDT-SWAP'))quantQuoteSample('x:'+x.instId.replace('-USDT-SWAP','USDT'),Number(x.last),Number(x.ts))})
+      json('https://api.binance.com/api/v3/ticker/24hr',8000).then(rows=>{if(Array.isArray(rows))for(const x of rows)if(isLiveSymbol(x.symbol))quantQuoteSample('s:'+x.symbol,Number(x.lastPrice),Number(x.closeTime))}),
+      json(OKX+'/api/v5/market/tickers?instType=SWAP',8000).then(res=>{if(Array.isArray(res?.data))for(const x of res.data)if(x.instId?.endsWith('-USDT-SWAP')&&isLiveSymbol(x.instId.replace('-USDT-SWAP','USDT')))quantQuoteSample('x:'+x.instId.replace('-USDT-SWAP','USDT'),Number(x.last),Number(x.ts))})
     ]);
     const end=Math.floor(Date.now()/qStep)*qStep-qStep;
     if(end===quantEnd)return;quantEnd=end;
@@ -1905,12 +1904,18 @@ function quantFor(symbol,now=Date.now()){
 }
 
 function publicQuoteRows(now=Date.now()){
-  return [...MARKETS.values()].map(m=>({symbol:m.symbol,price:m.price,priceAt:m.priceAt,change24h:m.change24h,stale:!(m.price>0&&m.priceAt>0&&Math.abs(now-m.priceAt)<60000),checked:!!(m.quoteCheckedAt&&now-m.quoteCheckedAt<45000),trade:pro2Trades.getStats(m.symbol),quoteVolume24h:m.quoteVolume24h}));
+  return [...MARKETS.values()].filter(m=>isLiveSymbol(m.symbol)).map(m=>{
+    const q=publicQuoteView(m.symbol,m,pro2Trades.getLatestPrint(m.symbol),now);
+    return {symbol:m.symbol,price:q.price,priceAt:q.at||0,change24h:m.change24h,stale:!q.fresh,ageMs:q.ageMs,source:q.source,checked:false,trade:pro2Trades.getStats(m.symbol),quoteVolume24h:m.quoteVolume24h};
+  });
 }
-function fullMarketSnapshot(core,now=Date.now()){
-  const rows=new Map(core.symbols.map(x=>[x.symbol,{...x,quant:quantFor(x.symbol,now),checked:!!(MARKETS.get(x.symbol)?.quoteCheckedAt&&now-MARKETS.get(x.symbol).quoteCheckedAt<45000)}]));
-  for(const v of catalogVenues){const cache=publicCatalog.get(v.key);for(const x of cache?.rows||[]){if(!rows.has(x.symbol))rows.set(x.symbol,{...x,stale:!!x.stale||now-x.priceAt>45000||now-(cache?.at||0)>45000});}}
-  return {...core,symbols:[...rows.values()],catalog:{count:rows.size,researchCount:core.counts.eligible,venues:catalogVenues.map(v=>({label:v.label,count:publicCatalog.get(v.key)?.rows?.length||0,at:publicCatalog.get(v.key)?.at||0,error:!!publicCatalog.get(v.key)?.error}))}};
+function fullMarketSnapshot(core,now=Date.now(),compact=false){
+  const live=new Map(publicQuoteRows(now).map(x=>[x.symbol,x]));
+  const rows=new Map(core.symbols.filter(x=>isLiveSymbol(x.symbol)).map(x=>[x.symbol,{...x,...live.get(x.symbol),quant:quantFor(x.symbol,now),priority:true}]));
+  for(const s of LIVE_SYMBOLS)if(!rows.has(s))rows.set(s,{symbol:s,displaySymbol:s,exchange:'binance',exchangeLabel:'币安U本位',price:null,priceAt:0,stale:true,ready:false,quoteOnly:true,priority:true,matches:[],direction:'neutral',reason:'重点合约 · 等待交易所确认'});
+  const standby=new Map();
+  for(const v of catalogVenues){for(const x of publicCatalog.get(v.key)?.rows||[]){if(!rows.has(x.symbol))standby.set(x.symbol,{symbol:x.symbol,displaySymbol:x.displaySymbol,exchange:x.exchange,exchangeLabel:x.exchangeLabel,price:null,priceAt:0,stale:true,ready:false,quoteOnly:true,standby:true,reason:'待机中',matches:[],direction:'neutral'});}}
+  return {...core,symbols:compact?[...rows.values()]:[...rows.values(),...standby.values()],priorityMode:true,compact,catalog:{count:rows.size+standby.size,researchCount:core.counts.eligible,venues:catalogVenues.map(v=>({label:v.label,count:publicCatalog.get(v.key)?.rows?.length||0,at:publicCatalog.get(v.key)?.at||0,error:!!publicCatalog.get(v.key)?.error}))}};
 }
 
 const server=http.createServer((req,res)=>{
@@ -1923,11 +1928,19 @@ const server=http.createServer((req,res)=>{
   if(simRoute(req,res,url))return;
   if(req.method!=='GET')return reply(res,405,{error:'只允许GET；无交易/下单API'});
   if(url.pathname==='/api/ui-error'){log('PRO_FRONTEND_ERROR '+(url.searchParams.get('message')||'unknown').slice(0,200));return reply(res,200,{ok:true})}
+  if(url.pathname==='/hft60'||url.pathname==='/api/hft60/research'){
+    if(!isAdmin(currentUser(req)))return reply(res,403,{error:'仅管理员可查看模拟研究'});
+    return url.pathname==='/hft60'?reply(res,200,hft60Page,MIME['.html']):reply(res,200,hft60.snapshot());
+  }
   if(url.pathname==='/api/pro2/signal-lab'){
     if(!isAdmin(currentUser(req)))return reply(res,403,{error:'实时模拟未开放'});
     return reply(res,200,alignedStudy.snapshot());
   }
-  if(url.pathname==='/api/pro2/snapshot')return reply(res,200,fullMarketSnapshot(pro2.snapshot(pro2Trades)));
+  if(url.pathname==='/api/pro2/extreme-signals'){
+    if(String(req.headers.accept||'').includes('text/event-stream'))return require('./extreme-page-stream').serve(req,res,()=>extremeScanner.snapshot());
+    return reply(res,200,extremeScanner.snapshot());
+  }
+  if(url.pathname==='/api/pro2/snapshot')return reply(res,200,fullMarketSnapshot(pro2.snapshot(pro2Trades),Date.now(),url.searchParams.get('priority')==='1'));
   if(url.pathname==='/api/pro2/quotes')return reply(res,200,{serverAt:Date.now(),rows:publicQuoteRows()});
   if(url.pathname==='/api/pro2/flow-health')return reply(res,200,pro2Trades.health());
   if(url.pathname==='/api/pro2/detail'){
@@ -1978,7 +1991,8 @@ const server=http.createServer((req,res)=>{
 });
 restoreRememberedSessions();
 server.listen(PORT,'127.0.0.1',()=>{
-  pro2.start();pro2Trades.start();connectBinanceWS();quantTimer=setInterval(()=>void sampleQuantHistory(),60000);quantTimer.unref?.();quantRatioTimer=setInterval(()=>void sampleQuantRatios(),3000);quantRatioTimer.unref?.();quantExtraTimer=setInterval(()=>void sampleQuantExtra(),3000);quantExtraTimer.unref?.();void sampleQuantHistory();void refreshPublicCatalog();catalogTimer=setInterval(refreshPublicCatalog,15000);catalogTimer.unref?.();alignedStudy.flush();shortStudy.flush();swingFollow.flush();horizonAudit.flush();trendReviewTimer=setInterval(sampleTrendReview,15000);trendReviewTimer.unref?.();void sampleTrendReview();shortBookTimer=setInterval(sampleStudyBook,5000);shortBookTimer.unref?.();signalLabTimer=setInterval(scanSignalLab,1000);signalLabTimer.unref?.();
+  extremeScanner.start();
+  pro2.start();pro2Trades.start();connectBinanceWS();quantTimer=setInterval(()=>void sampleQuantHistory(),60000);quantTimer.unref?.();quantRatioTimer=setInterval(()=>void sampleQuantRatios(),3000);quantRatioTimer.unref?.();quantExtraTimer=setInterval(()=>void sampleQuantExtra(),3000);quantExtraTimer.unref?.();void sampleQuantHistory();void refreshPublicCatalog();catalogTimer=setInterval(refreshPublicCatalog,300000);catalogTimer.unref?.();alignedStudy.flush();shortStudy.flush();swingFollow.flush();horizonAudit.flush();trendReviewTimer=setInterval(sampleTrendReview,15000);trendReviewTimer.unref?.();void sampleTrendReview();shortBookTimer=setInterval(sampleStudyBook,5000);shortBookTimer.unref?.();signalLabTimer=setInterval(scanSignalLab,1000);signalLabTimer.unref?.();
   log(`合约实时数据Pro v9 本地运行: http://localhost:${PORT}`);
   if(ENABLE_LEGACY)stopPatternFeed=startPatternFeed({markets:MARKETS,json,binance:BINANCE,okx:OKX,
     okxWs:OKX_WS,stopped:()=>stop,log});
@@ -1988,7 +2002,7 @@ server.listen(PORT,'127.0.0.1',()=>{
   void refreshBinanceBooks();
 
 });
-function shutdown(){stop=true;clearInterval(binanceTimer);clearInterval(okxTimer);
+function shutdown(){stop=true;extremeScanner.stop();try{hft60.stop()}catch(e){log('HFT60_STOP_ERROR')}clearInterval(binanceTimer);clearInterval(okxTimer);
   clearTimeout(saveTimer);persistSignals();reviewHistory.save();paper.save();
   clearInterval(quantTimer);clearInterval(quantRatioTimer);clearInterval(quantExtraTimer);for(const ws of quantSockets.values())try{ws.close()}catch{};clearInterval(signalLabTimer);clearInterval(catalogTimer);clearInterval(trendReviewTimer);clearInterval(shortBookTimer);savePresence(true);shortStudy.flush();alignedStudy.flush();swingFollow.flush();horizonAudit.flush();stopPatternFeed?.();pro2.stop();pro2Trades.stop();
   for(const ctx of quoteStreams.values())try{ctx.ws.close()}catch{}
@@ -2003,7 +2017,7 @@ async function recoverQuotes(){
   if(stop||proQuotesBusy||MARKETS.size===0)return;
   proQuotesBusy=true;
   try{
-    const data=(await Promise.allSettled(FIVE_SYMBOLS.filter(symbol=>MARKETS.has(symbol)).map(symbol=>json(BINANCE+'/fapi/v1/ticker/24hr?symbol='+encodeURIComponent(symbol),12000)))).filter(x=>x.status==='fulfilled').map(x=>x.value);
+    const data=(await Promise.allSettled(LIVE_SYMBOLS.filter(symbol=>MARKETS.has(symbol)).map(symbol=>json(BINANCE+'/fapi/v1/ticker/24hr?symbol='+encodeURIComponent(symbol),12000)))).filter(x=>x.status==='fulfilled').map(x=>x.value);
     if(!data.length)throw Error('No selected ticker response');
     const now=Date.now();let n=0;
     if(!Array.isArray(data))throw Error('Invalid ticker list');
@@ -2028,7 +2042,7 @@ async function recoverQuotes(){
 const proWatch=setInterval(()=>{
   if(stop)return;
   const now=Date.now();
-  for(const exchange of ['binance','coin']){
+  for(const exchange of ['binance']){
     const ctx=quoteStreams.get(exchange);
     if(!ctx){connectMarketQuotes(exchange);continue}
     if(now-ctx.lastPacketAt>26000){

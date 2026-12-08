@@ -12,7 +12,7 @@ function createPro2Trades({markets,log=()=>{},stopped=()=>false,onTrade=()=>{}})
   const errors={binance:'',okx:'',coin:''}, reconnects={binance:0,okx:0,coin:0};
   const connections={binanceBase:null,okxBase:null,binanceWatch:null,okxWatch:null,coinBase:null,coinWatch:null};
   let timer=null,pulseCache=null;
-  const coreSymbols=new Set(['BTCUSDT','BTCUSDC','ETHUSDT','ETHUSDC','ZECUSDT']);
+  const coreSymbols=new Set(['BTCUSDT','EVAAUSDT']);
   const shardSize=40,shardRetry=new Map(),owners=new Map(),lastAggId=new Map();
   const limit={binance:5,okx:10,coin:0},activeWatchLimit=5;
   function eligible(m){return !!(m&&m.apiSymbol&&((m.exchange==='binance')||(m.exchange==='coin'&&m.contractSize>0)||(m.exchange==='okx'&&m.contractType==='SWAP'&&m.apiSymbol.endsWith('-USDT-SWAP')&&m.tradeUnitBase>0)))}
