@@ -15,8 +15,8 @@
     const status = create('div', '', '正在连接全市场公开行情 · 模拟研究');
     status.id = 'v9-all-status';
     root.before(status);
-    let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null; const lastQuotes = new Map(), lastFlows = new Map();
-    function usable() { return last && performance.now() - last < 2000; }
+    let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
+    function usable() { return !!last && performance.now() - last + snapshotRtt < 2000; }
     function activePaper(x) { var _a; return usable() && (x === null || x === void 0 ? void 0 : x.fresh) && (x === null || x === void 0 ? void 0 : x.bookFresh) && ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active' ? x.paper : null; }
     const dailyCurrent=()=>dailyInfo&&dailyInfo.day===new Date(Date.now()+28800000).toISOString().slice(0,10)?dailyInfo:null;
     window.__v9UResearch = { dailyInfo:dailyCurrent, daily:s=>dailyCurrent()?dailyRows.get(s)||null:null, catalog: () => data.size ? [...data.values()] : null, paper: s => activePaper(data.get(s)), turnover: s => data.get(s)?.quoteVolume24h??null, turnoverInfo:()=>volumeInfo };
@@ -39,18 +39,18 @@
     function draw() {
         var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
         queued = false;
-        const usable = last && performance.now() - last < 2000;
+        const isUsable = usable();
         for (const row of root.querySelectorAll('.market-row[data-row]')) {
             const f = attach(row);
             if (!f)
                 continue;
-            const st = data.get(row.dataset.row), p = usable && st && st.detail && st.fresh && st.bookFresh ? st.paper : null, active = (p === null || p === void 0 ? void 0 : p.state) === 'active';
+            const st = data.get(row.dataset.row), p = isUsable && st && st.detail && st.fresh && st.bookFresh ? st.paper : null, active = (p === null || p === void 0 ? void 0 : p.state) === 'active';
             const isBuy = (p === null || p === void 0 ? void 0 : p.direction) === 'up';
             row.classList.toggle('v9-paper-up', !!active && isBuy);
             row.classList.toggle('v9-paper-down', !!active && !isBuy);
             const symbol = row.dataset.row;
             let q = null;
-            if (usable && st && st.detail) {
+            if (isUsable && st && st.detail) {
                 if (st.price > 0) q = {value:st.price, label:'最新成交', at:st.priceAt || serverAt};
                 else if (st.mid > 0) q = {value:st.mid, label:'盘口中间价', at:st.priceAt || serverAt};
                 else if (st.mark > 0) q = {value:st.mark, label:'标记价（非成交价）', at:st.markAt || serverAt};
@@ -64,13 +64,13 @@
             set(f.qa, saved ? (q ? q.label : '上次报价 · 已过期') + ' · ' + new Date(saved.at).toLocaleTimeString('zh-CN',{hour12:false}) : legacy && legacy.textContent !== '—' ? '旧版参考价 · 未验证' : '尚无报价 · 等待连接');
             const turnover=st?.quoteVolume24h;
             set(f.vol,Number.isFinite(turnover)?'24h额 '+amount(turnover)+' '+(st.quoteUnit||'')+(Date.now()-volumeInfo.at>180000?'（旧）':''):'24h额 待更新');
-            const storedFlow=st&&st.detail&&st.tradeFlow;const flow=storedFlow?(usable?storedFlow:{...storedFlow,state:'historical'}):null; const w30=flow&&flow.windows.find(w=>w.seconds===180);
+            const storedFlow=st&&st.detail&&st.tradeFlow;const flow=storedFlow?(isUsable?storedFlow:{...storedFlow,state:'historical'}):null; const w30=flow&&flow.windows.find(w=>w.seconds===180);
             const flowLabel=w30&&w30.count>0&&Number.isFinite(w30.buyShare)?(flow.state==='live'?'':'历史 · ')+(w30.state==='partial'?'3分钟积累中 · ':'3分钟')+(w30.buyShare>=.6?'资金偏买':w30.buyShare<=.4?'资金偏卖':'资金均衡'):'';
-            set(f.headline, active ? (isBuy ? '模拟多向已确认' : '模拟空向已确认') + ' · 模拟强度 ' + p.score + '/100' : !usable ? (flowLabel||'数据待更新')+' · 信号无效' : flowLabel ? flowLabel+' · 非进场信号' : st&&st.detail&&st.fresh ? '等待策略复核' : st&&st.detail&&st.connected ? '已连接 · 等待成交' : st&&!st.detail?'等待本行数据':'行情待连接');
+            set(f.headline, active ? (isBuy ? '模拟多向已确认' : '模拟空向已确认') + ' · 模拟强度 ' + p.score + '/100' : !isUsable ? (flowLabel||'数据待更新')+' · 信号无效' : flowLabel ? flowLabel+' · 非进场信号' : st&&st.detail&&st.fresh ? '等待策略复核' : st&&st.detail&&st.connected ? '已连接 · 等待成交' : st&&!st.detail?'等待本行数据':'行情待连接');
             f.headline.style.color = active ? (isBuy ? '#16a34a' : '#dc2626') : '#888';
             set(f.entry, active ? '模拟入场 ' + price(p.entry) + ' · 持仓 ' + p.hold + '秒 / 剩 ' + p.remaining + '秒' : '模拟入场：未确认 · 暂无持仓计划');
             set(f.exit, active ? '模拟止盈 ' + price(p.target) + ' · 止损 ' + price(p.stop) : '模拟止盈 / 止损：待复核');
-            set(f.why, active ? '模拟研究 · 规则分非胜率 · 假设成本 ' + fmt(p.costPct, 3) + '%' : !usable ? '连接中断或快照过期 · 禁止使用旧信号' : (st && st.detail && st.paper && st.paper.reason) || '等待新鲜成交与盘口 · 不生成计划');
+            set(f.why, active ? '模拟研究 · 规则分非胜率 · 假设成本 ' + fmt(p.costPct, 3) + '%' : !isUsable ? '连接中断或快照过期 · 禁止使用旧信号' : (st && st.detail && st.paper && st.paper.reason) || '等待新鲜成交与盘口 · 不生成计划');
             set(f.evidence, active ? '依据：30秒主动买占 ' + fmt(((_c = p.metrics) === null || _c === void 0 ? void 0 : _c.buyShare) * 100, 1) + '% · 成交量倍率 ' + fmt((_d = p.metrics) === null || _d === void 0 ? void 0 : _d.rel, 2) + ' · 买一卖一失衡 ' + fmt(((_e = p.metrics) === null || _e === void 0 ? void 0 : _e.bookImb) * 100, 1) + '% · 资金差 ' + amount(Math.abs((_f = p.metrics) === null || _f === void 0 ? void 0 : _f.cvd)) + ' ' + (((_g = p.metrics) === null || _g === void 0 ? void 0 : _g.cvd) >= 0 ? '偏买' : '偏卖') + ' · 资金加速度 ' + fmt((_h = p.metrics) === null || _h === void 0 ? void 0 : _h.accel, 2) : '');
             set(f.bounds, active ? '过去60秒成交区间 ' + price(p.observedLow) + ' — ' + price(p.observedHigh) + '（仅历史参考，不能判断涨跌终点）' : flow&&flow.at ? '资金统计截至 '+new Date(flow.at).toLocaleTimeString('zh-CN',{hour12:false})+' · '+(flow.state==='live'?'实时窗口':'历史窗口，非实时信号') : '等待真实成交样本');
             for (const r of f.rows) {
@@ -89,15 +89,15 @@
                 r.s.style.width = ok ? (1 - share) * 100 + '%' : '0%';
             }
         }
-        set(status, (usable ? health + ' · ' + transport : '页面快照待更新 · 已隐藏过期信号' + (last ? ' · 上次快照 '+Math.floor((performance.now()-last)/1000)+'秒前' : ' · 尚未收到快照')) + (error ? ' · '+error : '') + ' · 模拟研究');
+        set(status, (isUsable ? health + ' · ' + transport : '页面快照待更新 · 已隐藏过期信号' + (last ? ' · 上次快照 '+Math.floor((performance.now()-last)/1000)+'秒前' : ' · 尚未收到快照')) + (error ? ' · '+error : '') + ' · 模拟研究');
     }
     function queue() { if (!queued) {
         queued = true;
         requestAnimationFrame(draw);
     } }
     new MutationObserver(queue).observe(root, { childList: true });
-    function accept(d, t) { var _a, _b, _c, _d, _e, _f, _g, _h; if (!d || !Array.isArray(d.venues) || !Number.isFinite(d.serverAt))
-        throw Error('invalid'); if(d.serverAt<serverAt&&usable())return;if(d.serverAt!==serverAt||!last){serverAt=d.serverAt;last=performance.now();}
+    function accept(d, t, elapsed) { var _a, _b, _c, _d, _e, _f, _g, _h; if (!d || !Array.isArray(d.venues) || !Number.isFinite(d.serverAt))
+        throw Error('invalid'); if(d.serverAt<serverAt)return;if(d.serverAt!==serverAt||!last){serverAt=d.serverAt;last=performance.now();snapshotRtt=elapsed;}
         const map=new Map();for(const v of d.venues){for(const pair of v.catalogSymbols||[])map.set(pair[0],{symbol:pair[0],quoteUnit:pair[1],quoteVolume24h:pair[2]??null,detail:false});for(const x of v.symbols||[])map.set(x.symbol,{...x,detail:true});}data=map; dailyInfo=d.dailySignals&&Array.isArray(d.dailySignals.rows)?d.dailySignals:null;dailyRows=new Map((dailyInfo?.rows||[]).map(x=>[x.symbol,x])); volumeInfo=d.volume24h||{at:0,count:0,error:''}; const lag = (_a = d.transport) === null || _a === void 0 ? void 0 : _a.eventLag; health = (d.timeSync ? (d.timeSync.ready ? '校时偏差 '+d.timeSync.offsetMs+'ms · 往返 '+d.timeSync.rttMs+'ms · ' : '校时未就绪 '+(d.timeSync.error||'')+' · ') : '') + '加密U本位 ' + d.total + ' 合约 · 排除非加密/未分类 '+d.venues.reduce((n,v)=>n+(v.excluded||0),0)+' · 成交已连接 ' + ((_b = d.connectedCount) !== null && _b !== void 0 ? _b : 0) + '/' + d.total + ' · 报价 ' + ((_c = d.quoteCount) !== null && _c !== void 0 ? _c : 0) + '/' + d.total + ' · 2秒内成交 ' + d.scanned + ' · ' + d.warmed + ' 短窗就绪 · ' + d.activeCount + ' 有效模拟 · 本进程累计确认 '+(d.paperAudit?.confirmed??'—')+' · 失效 '+(d.paperAudit?.invalid??'—')+' · 结束 '+(d.paperAudit?.completed??'—')+(d.paperAudit?.last?' · 最近确认 '+d.paperAudit.last.symbol+' '+new Date(d.paperAudit.last.at).toLocaleTimeString('zh-CN',{hour12:false}):'')+' · 候选盘口 ' + (((_g = (_f = (_e = (_d = d.transport) === null || _d === void 0 ? void 0 : _d.diagnostics) === null || _e === void 0 ? void 0 : _e.channels) === null || _f === void 0 ? void 0 : _f.public) === null || _g === void 0 ? void 0 : _g.state) || '—') + ' · 校时后成交延迟 P95 ' + fmt(lag === null || lag === void 0 ? void 0 : lag.p95, 0) + 'ms · 连接组 '+(d.transport?.diagnostics?.openGroups??'—')+'/'+(d.transport?.diagnostics?.totalGroups??'—')+' · 成交补查 '+(d.transport?.diagnostics?.repairPending??0)+' / 已补齐 '+(d.transport?.diagnostics?.repairOK??0)+' / 失败 '+(d.transport?.diagnostics?.repairFailed??0)+' · 成交流断线 '+(d.transport?.diagnostics?.reconnectCount??'—')+' · 重叠切换 '+(d.transport?.diagnostics?.handoffCount??'—')+' · 切换失败 '+(d.transport?.diagnostics?.shadowFailures??'—')+' · 最近断线 '+(d.transport?.diagnostics?.lastDisconnect||'无')+' · 事件循环延迟 '+fmt(d.transport?.diagnostics?.loopDelayMs,0)+'ms · 计算 ' + fmt((_h = d.transport) === null || _h === void 0 ? void 0 : _h.processingMs, 0) + 'ms' + (d.venues.some(v => v.error) ? ' · 目录异常 '+d.venues.filter(v=>v.error).map(v=>String(v.error).slice(0,80)).join('；') : ''); if(d.paperAudit?.stages){health+=' · 主要未确认原因 '+Object.entries(d.paperAudit.stages).filter(([k])=>k!=='有效模拟').sort((a,b)=>b[1]-a[1]).slice(0,4).map(([k,v])=>k+' '+v+'只').join(' / ');} transport = t; error = d.fallback && d.fallback.error ? '备用报价 '+d.fallback.error : ''; notify(); queue(); }
     const visible = () => !document.hidden && document.body.dataset.proView === 'market';
     function close(){if(request)request.abort();}
@@ -109,19 +109,19 @@
     async function poll(){
         if(busy||!visible()||performance.now()<nextPoll)return;
         busy=true;const started=performance.now();nextPoll=started+900;
-        const c=new AbortController();request=c;const timer=setTimeout(()=>c.abort(),3500);
+        const c=new AbortController();request=c;let timedOut=false;const timer=setTimeout(()=>{timedOut=true;c.abort();},12000);
         try{
             const url='/api/pro2/extreme-signals?view=page&symbols='+encodeURIComponent(wantedSymbols().join(','));
             const r=await fetch(url,{cache:'no-store',signal:c.signal,credentials:'same-origin'});
             if(r.status===401){window.location.replace('/login');return;}
             if(!r.ok)throw Error('HTTP '+r.status);
             const d=await r.json(),elapsed=performance.now()-started;if(!visible())return;
-            if(elapsed>2000){error='页面请求延迟 '+Math.round(elapsed)+'ms';return;}
-            accept(d,'轻量行情 · 页面往返 '+Math.round(elapsed)+'ms');
-        }catch(e){if(visible())error='行情请求 '+String(e.message||e).slice(0,80);}
+            accept(d,'轻量行情 · 页面往返 '+Math.round(elapsed)+'ms',elapsed);
+            failures=0;if(elapsed>=2000){error='页面响应 '+Math.round(elapsed)+'ms · 已接收历史快照，等待新鲜行情';nextPoll=performance.now()+250;}
+        }catch(e){if(visible()){failures++;nextPoll=performance.now()+Math.min(3000,300*2**Math.min(failures,4));error=timedOut?'页面请求超时（12秒）· 自动重试':'页面请求失败 · '+String(e.message||e).slice(0,80);}}
         finally{busy=false;request=null;clearTimeout(timer);queue();}
     }
-    function tick(){if(!visible()){close();last=0;serverAt=0;notify();return;}void poll();notify();queue();}
+    function tick(){if(!visible()){close();last=0;snapshotRtt=Infinity;notify();return;}void poll();notify();queue();}
     setInterval(tick,250);
     document.addEventListener('visibilitychange',tick);
     window.addEventListener('pagehide',close);
