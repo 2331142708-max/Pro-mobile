@@ -1,6 +1,6 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-4';
+const MODEL = 'V9-FLOW-U-5';
 const BOOK_LIMIT = 24;
 // Only exchange-classified digital assets. Unknown types are not silently treated as crypto.
 function isCryptoContract(x) {
@@ -175,7 +175,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
       const now=exchangeNow(localNow),limit=freshness(),end=Math.floor(now/1000)*1000,candidates=[],ready=clockReady();
       for(const s of states.values()){
         const age=s.last===null?Infinity:now-s.last;
-        const fresh=ready&&s.tradeOnline&&age>=-limit&&age<=limit&&Math.abs(now-s.event)<=limit&&now-s.received<=limit;
+        const fresh=ready&&s.tradeOnline&&age>=-limit&&age<=limit&&Math.abs(now-s.event)<=limit&&now-s.received<=limit&&Math.abs(s.received-s.event)<=limit;
         s.preflight=plan(s,now,fresh,end,true);
         if(fresh&&s.paper&&s.paper.state==='active')candidates.push({s,rank:1000,volume:0});
         else if(fresh&&s.pending)candidates.push({s,rank:500,volume:0});
@@ -186,7 +186,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
       if(bookSocket&&bookTarget.size&&localNow-bookAt>15000)closeBook();
       if(bookSocket)applyBookTarget();else connectBook(localNow);
     }
-    const state = (v, x) => ({ symbol: v.prefix + x.symbol, raw: x.symbol, venue: v.id, unit: x.quoteAsset || 'USD', size: v.id === 'coin' ? +x.contractSize : 0, bins: new Map(), first: null, last: null, id: null, event: null, received: null, gaps: 0, book: null, mark: null, markTime: null, connectedAt: null, paper: null, pending: null, cooldown: 0, price: null, lag: null, lagSeenLocal: null, observedLag: null, tradeOnline: false, bookOnline: false, prune: 0, view: null });
+    const state = (v, x) => ({ symbol: v.prefix + x.symbol, raw: x.symbol, venue: v.id, unit: x.quoteAsset || 'USD', size: v.id === 'coin' ? +x.contractSize : 0, bins: new Map(), first: null, last: null, id: null, event: null, received: null, gaps: 0, book: null, mark: null, markTime: null, connectedAt: null, paper: null, pending: null, cooldown: 0, price: null, lag: null, lagSeenLocal: null, observedLag: null, tradeOnline: false, bookOnline: false, prune: 0, view: null, lastObserved: null });
     function reset(s) { s.bins.clear(); s.first = null; s.last = null; s.id = null; s.event = null; s.received = null; s.price = null; s.lag = null; s.paper = null; s.pending = null; s.view = null; s.prune = 0; s.connectedAt = null; }
     function invalidate(g) { for (const s of g.members) {
         if (g.kind === 'trade') {
@@ -200,7 +200,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             s.pending = null;
         }
     } }
-    function disconnect(g, retry = true) { const w = g.ws; g.ws = null; invalidate(g); g.next = retry ? clock() + Math.min(30000, 1000 * 2 ** Math.min(g.fail++, 5)) + Math.random() * 500 : Infinity; try {
+    function disconnect(g, retry = true) { const w = g.ws; g.ws = null; g.backlogAt=0;g.backlogN=0;invalidate(g); g.next = retry ? clock() + Math.min(30000, 1000 * 2 ** Math.min(g.fail++, 5)) + Math.random() * 500 : Infinity; try {
         w === null || w === void 0 ? void 0 : w.close();
     }
     catch { } }
@@ -216,7 +216,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             reset(s);
         }
         s.tradeOnline = true;
-        (_a = s.connectedAt) !== null && _a !== void 0 ? _a : (s.connectedAt = now);
+        (_a = s.connectedAt) !== null && _a !== void 0 ? _a : (s.connectedAt = t);
         s.id = id;
         (_b = s.first) !== null && _b !== void 0 ? _b : (s.first = t);
         s.last = t;
@@ -274,11 +274,15 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             if (!Number.isFinite(event)) return;
             if (g.kind==='trade') { s.observedLag=age; s.lagSeenLocal=t; }
             if (Math.abs(age)>freshness() || (g.kind==='trade' && (corrected-(+p.T)>freshness() || +p.T>corrected+freshness()))) {
-                if(g.kind==='trade' && s.first!==null) { s.gaps++; reset(s); }
-                if(g.kind==='book') {s.book=null;s.paper=null;s.pending=null;}
-                // Reconnect only after sustained true event backlog, after independent clock calibration.
-                if(age>10000) { if(!g.backlogAt) {g.backlogAt=t;g.backlogN=0;} g.backlogN=(g.backlogN||0)+1;
-                    if(t-g.backlogAt>=5000&&g.backlogN>=20) {log('FLOWALL backlog '+g.kind+' age='+Math.round(age));disconnect(g);g.backlogAt=0;g.backlogN=0;}
+                // Keep valid sequential delayed fills as timestamped observations.
+                // Never extend a confirmed paper plan from a delayed packet.
+                if(g.kind==='trade'){
+                    s.paper=null;s.pending=null;
+                    if(age>=0&&age<=60000&&Number.isFinite(+p.T)&&corrected-(+p.T)<=60000)trade(s,p,corrected);
+                }else{s.book=null;s.paper=null;s.pending=null;}
+                // Reconnect only if a stream remains substantially behind, with bounded backoff.
+                if(age>5000){if(!g.backlogAt){g.backlogAt=t;g.backlogN=0;}g.backlogN=(g.backlogN||0)+1;
+                    if(t-g.backlogAt>=12000&&g.backlogN>=30){log('FLOWALL backlog '+g.kind+' age='+Math.round(age));disconnect(g);g.backlogAt=0;g.backlogN=0;}
                 }
                 return;
             }
@@ -319,15 +323,15 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         }
         let stagger = 0;
         for (const kind of ['trade'])
-            for (let i = 0; i < members.length; i += 40) {
-                const g = { venue: v, kind, members: members.slice(i, i + 40), ws: null, next: clock() + stagger++ * 200, at: 0, fail: 0 };
+            for (let i = 0; i < members.length; i += 32) {
+                const g = { venue: v, kind, members: members.slice(i, i + 32), ws: null, next: clock() + stagger++ * 400, at: 0, fail: 0 };
                 groups.set(v.id + kind + i, g);
             }
     }
     async function catalog() { if (loading || !active)
         return; loading = true; try {
-        await Promise.all(venues.map(async (v) => { var _a; const c = new AbortController(), timeout = setTimeout(() => c.abort(), 10000); try {
-            const r = await fetcher(v.rest, { signal: c.signal });
+        await Promise.all(venues.map(async (v) => { var _a; const c = new AbortController(), timeout = setTimeout(() => c.abort(), 20000); try {
+            const r = await fetcher(v.rest, { signal: c.signal, cache:'no-store' });
             if (!r.ok)
                 throw Error('HTTP ' + r.status);
             const d = await r.json();
@@ -336,11 +340,11 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             const eligible = (_a = d.symbols) === null || _a === void 0 ? void 0 : _a.filter(x => (x.status || x.contractStatus) === 'TRADING' && x.contractType && x.contractType !== 'NONE' && typeof x.symbol === 'string' && x.symbol.length > 0 && x.symbol.length <= 80 && !/[/?#\s]/.test(x.symbol) && (v.id !== 'coin' || +x.contractSize > 0));
             if(!Array.isArray(eligible)||!eligible.length)throw Error('empty catalog');
             const rows=eligible.filter(isCryptoContract);
+            if(!rows.length)throw Error('没有交易所明确标为加密货币的合约，保留上次已确认目录');
             v.excluded=eligible.length-rows.length;
             v.unknown=eligible.filter(x=>!String(x.underlyingType||'').trim()).length;
             reconcile(v, rows);
             log('FLOWALL crypto-only included='+rows.length+' excluded='+v.excluded+' unknown='+v.unknown);
-            if(!rows.length)throw Error('没有交易所明确标为加密货币的合约');
             v.catalogAt = clock();
             v.error = '';
         }
@@ -373,7 +377,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             markFail = 0;
             for (const x of rows) {
                 const s = states.get(x.s), px = +x.p, at = +x.E;
-                if (s && Number.isFinite(px) && px > 0 && Number.isFinite(at) && Math.abs(t - at) <= 4000 && at >= (s.markTime || 0)) {
+                if (s && (x.st==null||+x.st===1) && Number.isFinite(px) && px > 0 && Number.isFinite(at) && Math.abs(t - at) <= 4000 && at >= (s.markTime || 0)) {
                     s.mark = px;
                     s.markTime = at;
                 }
@@ -409,7 +413,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         void catalog(); if (markSocket && now - markAt > 10000)
         closeMark(); if (!markSocket && now >= markNext)
         connectMark(now); for (const g of groups.values()) {
-        if (g.ws && now - g.at > 45000)
+        if (g.ws && now - g.at > 90000)
             disconnect(g);
         if (!g.ws && now >= g.next)
             connect(g, now);
@@ -422,7 +426,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         const symbols = [];
         for (const s of states.values()) {
             const age = s.last === null ? null : now - s.last, bookAge = s.book ? now - s.book.at : null;
-            const fresh = timeOK && s.tradeOnline && age !== null && age >= -limit && age <= limit && Math.abs(now - s.event) <= limit && now - s.received <= limit;
+            const fresh = timeOK && s.tradeOnline && age !== null && age >= -limit && age <= limit && Math.abs(now - s.event) <= limit && now - s.received <= limit && Math.abs(s.received-s.event)<=limit && !(s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit);
             const qfresh = timeOK && s.bookOnline && bookAge !== null && bookAge >= -limit && bookAge <= limit;
             const end = Math.floor(now / 1000) * 1000;
             let paper;
@@ -431,18 +435,29 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
                 paper = updatePaper(s, now, fresh && qfresh, end);
             else
                 paper = s.view.paper;
-            let windows = (_b = s.view) === null || _b === void 0 ? void 0 : _b.windows;
-            if (endChanged || !windows) {
-                windows = [5, 10, 30].map(seconds => { const begin = end - seconds * 1000; if(s.connectedAt===null||s.first===null)return {seconds,state:'warming'};
-                    const from=Math.max(begin,Math.floor(s.connectedAt/1000)*1000,Math.floor(s.first/1000)*1000);
-                    const w=sum(s,from,end),coverage=Math.max(0,Math.min(seconds,Math.floor((end-Math.max(s.connectedAt,s.first))/1000)));
-                    return {seconds,state:coverage>=seconds?'ready':'partial',coverageSeconds:coverage,buy:w.buy,sell:w.sell,count:w.n,buyShare:w.total?w.buy/w.total:null}; });
+            // Live windows use exchange time; delayed windows end at the last observed fill.
+            // A delayed stream is not a live signal even though its recorded fills are real.
+            const recentLag=s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit;
+            const delayed=!!(recentLag||(s.event!==null&&s.received!==null&&s.received-s.event>limit));
+            const connected=!!s.tradeOnline;
+            const observed=timeOK&&connected&&s.first!==null&&!delayed;
+            const flowEnd=observed?end:s.last!==null?Math.floor(s.last/1000)*1000+1000:null;
+            let windows=[];
+            if(flowEnd!==null&&s.first!==null){
+              windows=[5,10,30].map(seconds=>{
+                const begin=flowEnd-seconds*1000,first=Math.max(s.first,s.connectedAt===null?s.first:s.connectedAt),from=Math.max(begin,Math.floor(first/1000)*1000);
+                const w=sum(s,from,flowEnd),coverage=Math.max(0,Math.min(seconds,Math.floor((flowEnd-first)/1000)));
+                return {seconds,state:coverage>=seconds?'ready':'partial',coverageSeconds:coverage,buy:w.buy,sell:w.sell,count:w.n,buyShare:w.total?w.buy/w.total:null,at:Math.min(flowEnd,now)};
+              });
+              // Save only real observed windows. On disconnect retain the last dated snapshot.
+              if(windows.some(w=>w.count>0))s.lastObserved={windows,at:Math.min(flowEnd,now)};
             }
-            s.view = { end, paper, windows };
-            const warmed = windows[2].state === 'ready', markFresh = timeOK && s.markTime !== null && Math.abs(now - s.markTime) <= 4000, connected = !!s.tradeOnline && s.connectedAt !== null, delayed = s.event !== null && s.received !== null && s.received - s.event > 2000;
-            const observed = timeOK && connected && s.first!==null && !delayed && !(s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit);
+            if(!windows.length&&s.lastObserved)windows=s.lastObserved.windows;
+            const flowAt=flowEnd!==null?Math.min(flowEnd,now):s.lastObserved?s.lastObserved.at:null;
+            const warmed=observed&&windows[2]&&windows[2].state==='ready',markFresh=timeOK&&s.markTime!==null&&Math.abs(now-s.markTime)<=4000;
+            s.view={end,paper,windows};
             const backup = quotes.get(s.symbol);
-            symbols.push({ restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, quoteUnit: s.unit, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流未连接' : delayed ? '成交传输延迟' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed, lastTradeAgeMs: age, tradeFlow: { state: observed ? 'live' : 'stale', ageMs: age, windows: observed ? windows : [] } });
+            symbols.push({ restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, lastObservedPrice:s.price, lastObservedPriceAt:s.last, quoteUnit: s.unit, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流未连接' : delayed ? '成交传输延迟 · 历史资金仅观察' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed:!!warmed, lastTradeAgeMs: age, tradeFlow: { state: observed ? 'live' : windows.length ? 'historical' : 'waiting', ageMs: flowAt===null?null:Math.max(0,now-flowAt), at:flowAt, windows } });
         }
         const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, excluded: v.excluded || 0, unknown: v.unknown || 0, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
         const l = [...states.values()].filter(s => s.lagSeenLocal!==null && localNow-s.lagSeenLocal<=5000 && Number.isFinite(s.observedLag)).map(s=>s.observedLag).sort((a,b)=>a-b);
