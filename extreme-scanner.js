@@ -1,6 +1,6 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-8';
+const MODEL = 'V9-FLOW-U-9';
 const BOOK_LIMIT = 24;
 // Only exchange-classified digital assets. Unknown types are not silently treated as crypto.
 function isCryptoContract(x) {
@@ -62,7 +62,7 @@ function plan(s, now, fresh, end, preflight = false) {
     const hold = x.score >= 85 ? 60 : 90;
     return { state: 'candidate', direction: x.d === 1 ? 'up' : 'down', score: x.score, entry, stop, target, hold, costPct: cost * 100, reason: '短窗资金/价格/盘口共振', observedLow: c.lo, observedHigh: c.hi, metrics: { buyShare: (b.imb + 1) / 2, rel, bookImb, cvd: b.buy - b.sell, accel: flowAccel, vol } };
 }
-function updatePaper(s, now, fresh, end) {
+function updatePaper(s, now, fresh, end, continuity = false) {
     let old = s.paper;
     const q = s.book;
     const bookFresh = q && now - q.at >= -2000 && now - q.at <= 2000;
@@ -84,17 +84,28 @@ function updatePaper(s, now, fresh, end) {
     }
     if (now < (s.cooldown || 0))
         return { state: 'waiting', reason: '冷却中' };
+    // A quiet market or momentarily unchanged BBO is not a negative model observation.
+    // Preserve only bounded progress on a continuous, verified feed. Never count missing data.
+    if(!fresh){
+        const p=s.pending;
+        if(continuity&&p&&now-p.lastAt<=2000&&now-p.at<=6000)
+            return {state:'waiting',reason:'复核暂停 · 等待新鲜数据 ('+p.count+'/4)',confirmationPaused:true};
+        s.pending=null;
+        return {state:'waiting',reason:'等待新鲜成交与盘口'};
+    }
     const x = plan(s, now, fresh, end);
     if (x.state !== 'candidate') {
         s.pending = null;
         return x;
     }
-    if (!s.pending || s.pending.direction !== x.direction) {
-        s.pending = { direction: x.direction, at: now };
-        return { ...x, state: 'waiting', reason: '方向复核中（3秒）' };
+    let p=s.pending;
+    if(!p||p.direction!==x.direction||now-p.lastAt>2000||now-p.at>6000){
+        p=s.pending={direction:x.direction,at:now,lastAt:now,lastEnd:end,count:1};
+    }else if(end>p.lastEnd){
+        p.lastEnd=end;p.lastAt=now;p.count++;
     }
-    if (now - s.pending.at < 3000)
-        return { ...x, state: 'waiting', reason: '方向复核中（3秒）' };
+    if(p.count<4||now-p.at<3000)
+        return { ...x, state:'waiting',reason:'方向复核中 ('+p.count+'/4)',confirmationCount:p.count };
     s.paper = { ...x, state: 'active', at: now, expiresAt: now + x.hold * 1000, remaining: x.hold };
     s.pending = null;
     return s.paper;
@@ -179,15 +190,21 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         const fresh=ready&&s.tradeOnline&&!s.repair&&!s.resumePending&&age>=-limit&&age<=limit&&Math.abs(now-s.event)<=limit&&now-s.received<=limit&&Math.abs(s.received-s.event)<=limit;
         s.preflight=plan(s,now,fresh,end,true);
         if(fresh&&s.paper&&s.paper.state==='active')candidates.push({s,rank:1000,volume:0});
-        else if(fresh&&s.pending)candidates.push({s,rank:500,volume:0});
-        else if(s.preflight.state==='book-candidate')candidates.push({s,rank:s.preflight.priority+(bookTarget.has(s.symbol)?4:0),volume:s.preflight.turnover});
+        else if(s.pending&&ready&&s.tradeOnline&&!s.repair&&!s.resumePending&&now-s.pending.lastAt<=2000&&now-s.pending.at<=6000)candidates.push({s,rank:500,volume:0});
+        else if(s.preflight.state==='book-candidate'){
+            s.bookUntil=localNow+8000;
+            candidates.push({s,rank:s.preflight.priority+(bookTarget.has(s.symbol)?4:0),volume:s.preflight.turnover});
+        }else if(bookTarget.has(s.symbol)&&s.bookUntil>localNow&&ready&&s.tradeOnline&&!s.repair&&!s.resumePending){
+            // Hold the existing candidate subscription briefly, subject to the existing capacity limit.
+            candidates.push({s,rank:1,volume:0});
+        }
       }
       candidates.sort((a,b)=>b.rank-a.rank||b.volume-a.volume||a.s.symbol.localeCompare(b.s.symbol));
       bookTarget=new Set(candidates.slice(0,BOOK_LIMIT).map(x=>x.s.symbol));
       if(bookSocket&&bookTarget.size&&localNow-bookAt>(bookOpened?60000:15000))closeBook();
       if(bookSocket)applyBookTarget();else connectBook(localNow);
     }
-    const state = (v, x) => ({ symbol: v.prefix + x.symbol, raw: x.symbol, venue: v.id, unit: x.quoteAsset || 'USD', size: v.id === 'coin' ? +x.contractSize : 0, bins: new Map(), first: null, last: null, id: null, event: null, received: null, gaps: 0, book: null, mark: null, markTime: null, connectedAt: null, paper: null, pending: null, cooldown: 0, price: null, lag: null, lagSeenLocal: null, observedLag: null, tradeOnline: false, bookOnline: false, prune: 0, view: null, lastObserved: null, resumePending:true, repair:null, repairAfter:0, lastGapAt:null });
+    const state = (v, x) => ({ symbol: v.prefix + x.symbol, raw: x.symbol, venue: v.id, unit: x.quoteAsset || 'USD', size: v.id === 'coin' ? +x.contractSize : 0, bins: new Map(), first: null, last: null, id: null, event: null, received: null, gaps: 0, book: null, mark: null, markTime: null, connectedAt: null, paper: null, pending: null, cooldown: 0, price: null, lag: null, lagSeenLocal: null, observedLag: null, tradeOnline: false, bookOnline: false, prune: 0, view: null, lastObserved: null, resumePending:true, repair:null, repairAfter:0, lastGapAt:null, bookUntil:0, auditActive:null });
     function reset(s) { s.bins.clear(); s.first = null; s.last = null; s.id = null; s.event = null; s.received = null; s.price = null; s.lag = null; s.paper = null; s.pending = null; s.view = null; s.prune = 0; s.connectedAt = null; s.resumePending=true; }
     function invalidate(g) { for (const s of g.members) {
         if (g.kind === 'trade') {
@@ -528,10 +545,26 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     if(now>=restNext&&!restBusy&&states.size&&(!markSocket||now-markAt>8000||![...states.values()].some(x=>x.markTime!==null&&exchangeNow(now)-x.markTime<=4000)))void refreshQuotes();
     if(now>=volumeNext&&!volumeBusy&&states.size)void refreshVolumes();
     if (!cache || now - computed >= 500) compute(now); }
+    let confirmedTotal=0, invalidTotal=0, completedTotal=0, lastConfirmed=null;
+    function auditPaper(s,paper,now,fresh,qfresh){
+        const current=s.paper&&s.paper.state==='active'?s.paper:null;
+        if(s.auditActive&&(!current||current.at!==s.auditActive.at)){
+            const previous=s.auditActive;s.auditActive=null;
+            const complete=!!(paper&&paper.reason==='模拟观察已结束 · 冷却15秒');
+            if(complete)completedTotal++;else invalidTotal++;
+            log('FLOWALL PAPER_END '+JSON.stringify({model:MODEL,symbol:s.symbol,at:previous.at,end:now,status:complete?'ended':'invalid',reason:paper&&paper.reason||'upstream invalidation'}));
+        }
+        if(current&&fresh&&qfresh&&!s.auditActive){
+            s.auditActive={at:current.at};
+            confirmedTotal++;
+            lastConfirmed={symbol:s.symbol,at:current.at,direction:current.direction,score:current.score};
+            log('FLOWALL PAPER_CONFIRMED '+JSON.stringify({model:MODEL,...lastConfirmed}));
+        }
+    }
     function compute(now) {
         var _a, _b;
         const started = performance.now(), localNow=now, timeOK=clockReady(), limit=freshness(); now=exchangeNow(localNow);
-        const symbols = [];
+        const symbols = [], stages=Object.create(null);
         for (const s of states.values()) {
             const age = s.last === null ? null : now - s.last, bookAge = s.book ? now - s.book.at : null;
             const fresh = timeOK && s.tradeOnline && !s.repair && !s.resumePending && age !== null && age >= -limit && age <= limit && Math.abs(now - s.event) <= limit && now - s.received <= limit && Math.abs(s.received-s.event)<=limit && !(s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit);
@@ -539,10 +572,14 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             const end = Math.floor(now / 1000) * 1000;
             let paper;
             const endChanged = ((_a = s.view) === null || _a === void 0 ? void 0 : _a.end) !== end; // evaluate once per second unless active, and invalidate immediately on stale feed
-            if (!fresh || !qfresh || s.paper || endChanged || !s.view)
-                paper = updatePaper(s, now, fresh && qfresh, end);
+            const continuous=timeOK&&s.tradeOnline&&!s.repair&&!s.resumePending&&s.event!==null&&s.received!==null&&Math.abs(s.received-s.event)<=limit&&!(s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit);
+            if (!fresh || !qfresh || s.paper || endChanged || !s.view || (s.pending&&s.view.paper&&s.view.paper.confirmationPaused))
+                paper = updatePaper(s, now, fresh && qfresh, end, continuous);
             else
                 paper = s.view.paper;
+            auditPaper(s,paper,now,fresh,qfresh);
+            const stage=!timeOK?'校时未就绪':!s.tradeOnline?'连接中断':s.repair?'成交补查':s.resumePending?'等待连续成交':!fresh?(continuous?'暂无新鲜成交':'成交延迟'):!qfresh?(s.pending?'复核等待盘口':(s.preflight&&s.preflight.reason)||'候选盘口待就绪'):paper.state==='active'?'有效模拟':String(paper.reason||'等待策略').replace(/\d+\/\d+秒?/g,'进度');
+            stages[stage]=(stages[stage]||0)+1;
             // Live windows use exchange time; delayed windows end at the last observed fill.
             // A delayed stream is not a live signal even though its recorded fills are real.
             const recentLag=s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit;
@@ -570,7 +607,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, excluded: v.excluded || 0, unknown: v.unknown || 0, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
         const l = [...states.values()].filter(s => s.lagSeenLocal!==null && localNow-s.lagSeenLocal<=5000 && Number.isFinite(s.observedLag)).map(s=>s.observedLag).sort((a,b)=>a-b);
         computed = localNow;
-        cache = { volume24h:{at:volumeAt,count:symbols.filter(x=>x.quoteVolume24h!==null).length,error:volumeError}, timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0),repairPending:[...states.values()].filter(s=>s.repair).length,repairOK,repairFailed,repairFills,repairError, reconnectCount,lastDisconnect,reconnectReasons,handoffCount,shadowFailures,shadowActive:!!shadowOwner,loopDelayMs,loopMaxMs,openGroups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size, channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
+        cache = { paperAudit:{confirmed:confirmedTotal,invalid:invalidTotal,completed:completedTotal,last:lastConfirmed,stages}, volume24h:{at:volumeAt,count:symbols.filter(x=>x.quoteVolume24h!==null).length,error:volumeError}, timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0),repairPending:[...states.values()].filter(s=>s.repair).length,repairOK,repairFailed,repairFills,repairError, reconnectCount,lastDisconnect,reconnectReasons,handoffCount,shadowFailures,shadowActive:!!shadowOwner,loopDelayMs,loopMaxMs,openGroups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size, channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
         return cache;
     }
     function snapshot() { const now = clock(); return cache && now - computed < 750 ? cache : compute(now); }
