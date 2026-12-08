@@ -1,6 +1,7 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-3';
+const MODEL = 'V9-FLOW-U-4';
+const BOOK_LIMIT = 24;
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const sum = (s, from, to) => { var _a, _b; let buy = 0, sell = 0, n = 0, first = null, last = null, hi = 0, lo = Infinity, largeBuy = 0, largeSell = 0; for (let k = from; k < to; k += 1000) {
     const b = s.bins.get(k);
@@ -16,13 +17,13 @@ const sum = (s, from, to) => { var _a, _b; let buy = 0, sell = 0, n = 0, first =
     largeBuy += b[7] || 0;
     largeSell += b[8] || 0;
 } const total = buy + sell; return { buy, sell, n, first, last, hi, lo, total, imb: total ? (buy - sell) / total : 0, ret: first && last ? (last / first - 1) : 0, largeBuy, largeSell }; };
-function plan(s, now, fresh, end) {
+function plan(s, now, fresh, end, preflight = false) {
     if (!fresh || s.first === null || s.first > end - 180000)
         return { state: 'waiting', reason: '成交断档/正在积累180秒' };
     const q = s.book;
-    if (!q || now - q.at > 2000 || now - q.at < -2000)
+    if (!preflight && (!q || now - q.at > 2000 || now - q.at < -2000))
         return { state: 'waiting', reason: '盘口待更新' };
-    const mid = (q.bid + q.ask) / 2, spread = (q.ask - q.bid) / mid;
+    const spread = preflight ? 0 : (q.ask - q.bid) / ((q.bid + q.ask) / 2);
     if (!Number.isFinite(spread) || spread < 0 || spread > 0.001)
         return { state: 'waiting', reason: '价差过大或异常' };
     const a = sum(s, end - 10000, end), b = sum(s, end - 30000, end), c = sum(s, end - 60000, end), p = sum(s, end - 60000, end - 30000), base = sum(s, end - 180000, end - 60000);
@@ -40,12 +41,14 @@ function plan(s, now, fresh, end) {
     const vol = ranges[Math.floor(ranges.length / 2)], risk = Math.max(0.0015, vol * 2.5, spread * 3), cost = 0.001 + spread + 0.0004;
     if (risk > 0.012)
         return { state: 'waiting', reason: '波动过大' };
-    const rel = b.total / (base.total / 4), bookImb = (q.bq - q.aq) / (q.bq + q.aq), flowAccel = a.imb - b.imb, flowChange = b.imb - p.imb;
+    const rel = b.total / (base.total / 4), bookImb = preflight ? 0 : (q.bq - q.aq) / (q.bq + q.aq), flowAccel = a.imb - b.imb, flowChange = b.imb - p.imb;
     const scores = [1, -1].map(d => {
-        const flow = clamp((d * b.imb - .12) / .35) * 25, short = clamp((d * a.imb - .12) / .40) * 15, price = clamp(d * b.ret / Math.max(vol * 3, .001)) * 20, accel = clamp((d * flowAccel + .05) / .30) * 10, confirm = clamp((d * c.imb + .04) / .32) * 10, volume = clamp((rel - 1) / 1.5) * 10, book = clamp((d * bookImb + .05) / .45) * 10;
-        const adverse = d * b.ret <= 0 || d * a.ret < -Math.max(vol, .0003) || d * b.imb < .16 || d * a.imb < .12 || d * c.imb < .03 || d * bookImb < -.18 || rel < 1.05 || d * flowChange < -.25 || Math.abs(b.ret) > Math.max(.008, vol * 9);
+        const flow = clamp((d * b.imb - .12) / .35) * 25, short = clamp((d * a.imb - .12) / .40) * 15, price = clamp(d * b.ret / Math.max(vol * 3, .001)) * 20, accel = clamp((d * flowAccel + .05) / .30) * 10, confirm = clamp((d * c.imb + .04) / .32) * 10, volume = clamp((rel - 1) / 1.5) * 10, book = preflight ? 10 : clamp((d * bookImb + .05) / .45) * 10;
+        const adverse = d * b.ret <= 0 || d * a.ret < -Math.max(vol, .0003) || d * b.imb < .16 || d * a.imb < .12 || d * c.imb < .03 || (!preflight && d * bookImb < -.18) || rel < 1.05 || d * flowChange < -.25 || Math.abs(b.ret) > Math.max(.008, vol * 9);
         return { d, score: Math.round(flow + short + price + accel + confirm + volume + book), adverse };
     }).sort((x, y) => y.score - x.score);
+    // Upper bound for subscription allocation only, never an actionable plan.
+    if(preflight){const x=scores.find(v=>!v.adverse&&v.score>=72);return x?{state:'book-candidate',priority:x.score,turnover:b.total}:{state:'waiting',reason:'成交资金、价格或量能尚未共振'};}
     const x = scores[0];
     if (x.adverse || x.score < 72 || x.score - scores[1].score < 22)
         return { state: 'waiting', reason: '订单流与价格未形成一致优势', score: x.score };
@@ -130,6 +133,53 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     }
     let timer = null, active = false, loading = false, cache = null, computed = 0, nextCatalog = 0, markSocket = null, markAt = 0, markNext = 0, markFail = 0;
     let restBusy = false, restNext = 0, restError = '', restAt = 0, generation = 0; const quotes = new Map();
+    let bookSocket=null,bookSet=new Set(),bookTarget=new Set(),bookOpened=false,bookNext=0,bookCheck=0,bookAt=0,bookFail=0,bookSeq=0;
+    function clearBook(symbol){const s=states.get(symbol);if(s){s.book=null;s.bookOnline=false;s.paper=null;s.pending=null;}}
+    function closeBook(retry=true){const w=bookSocket;bookSocket=null;bookOpened=false;for(const x of bookSet)clearBook(x);bookSet.clear();bookNext=retry?clock()+Math.min(30000,1000*2**Math.min(bookFail++,5))+Math.random()*500:Infinity;try{if(w)w.close();}catch{}}
+    function applyBookTarget(){
+      if(!bookOpened||!bookSocket)return;
+      const removed=[...bookSet].filter(x=>!bookTarget.has(x)),added=[...bookTarget].filter(x=>!bookSet.has(x));
+      try{
+        if(removed.length)bookSocket.send(JSON.stringify({method:'UNSUBSCRIBE',params:removed.map(x=>x.toLowerCase()+'@bookTicker'),id:String(++bookSeq)}));
+        for(const x of removed){bookSet.delete(x);clearBook(x);}
+        if(added.length)bookSocket.send(JSON.stringify({method:'SUBSCRIBE',params:added.map(x=>x.toLowerCase()+'@bookTicker'),id:String(++bookSeq)}));
+        for(const x of added)bookSet.add(x);
+      }catch(e){log('FLOWALL book subscribe '+String(e.message||e).slice(0,100));closeBook();}
+    }
+    function connectBook(now){
+      if(!bookTarget.size||bookSocket||now<bookNext)return;
+      try{
+        const w=makeSocket('wss://fstream.binance.com/public/stream');bookSocket=w;bookAt=now;
+        w.addEventListener('open',()=>{if(!active||bookSocket!==w)return;bookOpened=true;bookAt=clock();applyBookTarget();});
+        w.addEventListener('message',ev=>{if(!active||bookSocket!==w)return;try{
+          const raw=JSON.parse(ev.data),p=raw.data||raw;
+          if(raw.code!=null||raw.error){log('FLOWALL book subscription rejected');closeBook();return;}
+          if(p.e!=='bookTicker'||(p.st!=null&&+p.st!==1)||!bookSet.has(p.s))return;
+          const s=states.get(p.s);if(!s)return;
+          const t=clock();bookAt=t;if(!clockReady())return;
+          const n=exchangeNow(t),age=n-(+p.E);
+          if(!Number.isFinite(age)||Math.abs(age)>freshness()){if(s.book&&n-s.book.at>freshness())clearBook(s.symbol);return;}
+          bookFail=0;book(s,p,n);
+        }catch(e){log('FLOWALL book parse '+String(e.message||e).slice(0,100));}});
+        const fail=()=>{if(bookSocket===w)closeBook();};w.addEventListener('close',fail);w.addEventListener('error',fail);
+      }catch(e){closeBook();}
+    }
+    function selectBooks(localNow){
+      if(localNow<bookCheck)return;bookCheck=localNow+1500;
+      const now=exchangeNow(localNow),limit=freshness(),end=Math.floor(now/1000)*1000,candidates=[],ready=clockReady();
+      for(const s of states.values()){
+        const age=s.last===null?Infinity:now-s.last;
+        const fresh=ready&&s.tradeOnline&&age>=-limit&&age<=limit&&Math.abs(now-s.event)<=limit&&now-s.received<=limit;
+        s.preflight=plan(s,now,fresh,end,true);
+        if(fresh&&s.paper&&s.paper.state==='active')candidates.push({s,rank:1000,volume:0});
+        else if(fresh&&s.pending)candidates.push({s,rank:500,volume:0});
+        else if(s.preflight.state==='book-candidate')candidates.push({s,rank:s.preflight.priority+(bookTarget.has(s.symbol)?4:0),volume:s.preflight.turnover});
+      }
+      candidates.sort((a,b)=>b.rank-a.rank||b.volume-a.volume||a.s.symbol.localeCompare(b.s.symbol));
+      bookTarget=new Set(candidates.slice(0,BOOK_LIMIT).map(x=>x.s.symbol));
+      if(bookSocket&&bookTarget.size&&localNow-bookAt>15000)closeBook();
+      if(bookSocket)applyBookTarget();else connectBook(localNow);
+    }
     const state = (v, x) => ({ symbol: v.prefix + x.symbol, raw: x.symbol, venue: v.id, unit: x.quoteAsset || 'USD', size: v.id === 'coin' ? +x.contractSize : 0, bins: new Map(), first: null, last: null, id: null, event: null, received: null, gaps: 0, book: null, mark: null, markTime: null, connectedAt: null, paper: null, pending: null, cooldown: 0, price: null, lag: null, lagSeenLocal: null, observedLag: null, tradeOnline: false, bookOnline: false, prune: 0, view: null });
     function reset(s) { s.bins.clear(); s.first = null; s.last = null; s.id = null; s.event = null; s.received = null; s.price = null; s.lag = null; s.paper = null; s.pending = null; s.view = null; s.prune = 0; s.connectedAt = null; }
     function invalidate(g) { for (const s of g.members) {
@@ -209,7 +259,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         w.addEventListener('message', ev => { if (!active || g.ws !== w)
             return; try {
             const raw = JSON.parse(ev.data), p = raw.data || raw, s = lookup.get(p.s);
-            if (!s)
+            if (!s || (p.st != null && +p.st !== 1))
                 return;
             const t = clock();
             g.at = t;
@@ -262,7 +312,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             }
         }
         let stagger = 0;
-        for (const kind of ['trade', 'book'])
+        for (const kind of ['trade'])
             for (let i = 0; i < members.length; i += 40) {
                 const g = { venue: v, kind, members: members.slice(i, i + 40), ws: null, next: clock() + stagger++ * 200, at: 0, fail: 0 };
                 groups.set(v.id + kind + i, g);
@@ -301,7 +351,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     }
     catch { } }
     function connectMark(now) { try {
-        const w = makeSocket('wss://fstream.binance.com/market/ws/!markPrice@arr@1s');
+        const w = makeSocket('wss://fstream.binance.com/market/ws/!markPrice@arr');
         markSocket = w;
         markAt = now;
         w.addEventListener('message', ev => { if (!active || markSocket !== w)
@@ -353,7 +403,8 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             disconnect(g);
         if (!g.ws && now >= g.next)
             connect(g, now);
-    } if (now >= restNext && !restBusy && states.size) void refreshQuotes();
+    } selectBooks(now);
+    if(now>=restNext&&!restBusy&&states.size&&(!markSocket||now-markAt>8000||![...states.values()].some(x=>x.markTime!==null&&exchangeNow(now)-x.markTime<=4000)))void refreshQuotes();
     if (!cache || now - computed >= 500) compute(now); }
     function compute(now) {
         var _a, _b;
@@ -372,25 +423,27 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
                 paper = s.view.paper;
             let windows = (_b = s.view) === null || _b === void 0 ? void 0 : _b.windows;
             if (endChanged || !windows) {
-                windows = [5, 10, 30].map(seconds => { const begin = end - seconds * 1000; if (s.connectedAt === null || s.connectedAt > begin)
-                    return { seconds, state: 'warming' }; const w = sum(s, begin, end); return { seconds, state: 'ready', buy: w.buy, sell: w.sell, count: w.n, buyShare: w.total ? w.buy / w.total : null }; });
+                windows = [5, 10, 30].map(seconds => { const begin = end - seconds * 1000; if(s.connectedAt===null||s.first===null)return {seconds,state:'warming'};
+                    const from=Math.max(begin,Math.floor(s.connectedAt/1000)*1000,Math.floor(s.first/1000)*1000);
+                    const w=sum(s,from,end),coverage=Math.max(0,Math.min(seconds,Math.floor((end-Math.max(s.connectedAt,s.first))/1000)));
+                    return {seconds,state:coverage>=seconds?'ready':'partial',coverageSeconds:coverage,buy:w.buy,sell:w.sell,count:w.n,buyShare:w.total?w.buy/w.total:null}; });
             }
             s.view = { end, paper, windows };
             const warmed = windows[2].state === 'ready', markFresh = timeOK && s.markTime !== null && Math.abs(now - s.markTime) <= 4000, connected = !!s.tradeOnline && s.connectedAt !== null, delayed = s.event !== null && s.received !== null && s.received - s.event > 2000;
             const observed = timeOK && connected && s.first!==null && !delayed && !(s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit);
             const backup = quotes.get(s.symbol);
-            symbols.push({ restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, quoteUnit: s.unit, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流未连接' : delayed ? '成交传输延迟' : !fresh ? '暂无新成交 · 不生成计划' : '盘口待更新 · 不生成计划' }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed, lastTradeAgeMs: age, tradeFlow: { state: observed ? 'live' : 'stale', ageMs: age, windows: observed ? windows : [] } });
+            symbols.push({ restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, quoteUnit: s.unit, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流未连接' : delayed ? '成交传输延迟' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed, lastTradeAgeMs: age, tradeFlow: { state: observed ? 'live' : 'stale', ageMs: age, windows: observed ? windows : [] } });
         }
         const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
         const l = [...states.values()].filter(s => s.lagSeenLocal!==null && localNow-s.lagSeenLocal<=5000 && Number.isFinite(s.observedLag)).map(s=>s.observedLag).sort((a,b)=>a-b);
         computed = localNow;
-        cache = { timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0), channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + symbols.length } } } } };
+        cache = { timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0), channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
         return cache;
     }
     function snapshot() { const now = clock(); return cache && now - computed < 750 ? cache : compute(now); }
     function start() { var _a; if (active)
         return; active = true; nextCatalog = 0; markNext = 0; tick(); timer = setInterval(tick, 250); (_a = timer.unref) === null || _a === void 0 ? void 0 : _a.call(timer); }
-    function stop() { active = false; generation++; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); for (const g of groups.values())
+    function stop() { active = false; generation++; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); closeBook(false); bookTarget.clear(); bookCheck=0; bookNext=0; for (const g of groups.values())
         disconnect(g, false); groups.clear(); states.clear(); for (const v of venues)
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
