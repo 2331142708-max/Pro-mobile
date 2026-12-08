@@ -1937,8 +1937,10 @@ const server=http.createServer((req,res)=>{
     return reply(res,200,alignedStudy.snapshot());
   }
   if(url.pathname==='/api/pro2/extreme-signals'){
-    if(String(req.headers.accept||'').includes('text/event-stream'))return require('./extreme-page-stream').serve(req,res,()=>extremeScanner.snapshot());
-    return reply(res,200,extremeScanner.snapshot());
+    const stream=require('./extreme-page-stream');
+    if(String(req.headers.accept||'').includes('text/event-stream'))return stream.serve(req,res,()=>extremeScanner.snapshot(),()=>!!currentUser(req));
+    const snap=extremeScanner.snapshot();
+    return reply(res,200,url.searchParams.get('view')==='page'?stream.pageSnapshot(snap,url.searchParams):snap);
   }
   if(url.pathname==='/api/pro2/snapshot')return reply(res,200,fullMarketSnapshot(pro2.snapshot(pro2Trades),Date.now(),url.searchParams.get('priority')==='1'));
   if(url.pathname==='/api/pro2/quotes')return reply(res,200,{serverAt:Date.now(),rows:publicQuoteRows()});
