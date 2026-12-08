@@ -15,18 +15,18 @@
     const status = create('div', '', '正在连接全市场公开行情 · 模拟研究');
     status.id = 'v9-all-status';
     root.before(status);
-    let data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null; const lastQuotes = new Map(), lastFlows = new Map();
+    let volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null; const lastQuotes = new Map(), lastFlows = new Map();
     function usable() { return last && performance.now() - last < 2000; }
     function activePaper(x) { var _a; return usable() && (x === null || x === void 0 ? void 0 : x.fresh) && (x === null || x === void 0 ? void 0 : x.bookFresh) && ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active' ? x.paper : null; }
-    window.__v9UResearch = { catalog: () => data.size ? [...data.values()] : null, paper: s => activePaper(data.get(s)) };
-    function notify() { const list = [...data.values()], key = list.map(x => x.symbol).sort().join('|') + '#' + list.filter(x => activePaper(x)).map(x => x.symbol + ':' + x.paper.at).sort().join('|'); if (key !== lastOrder) {
+    window.__v9UResearch = { catalog: () => data.size ? [...data.values()] : null, paper: s => activePaper(data.get(s)), turnover: s => data.get(s)?.quoteVolume24h??null, turnoverInfo:()=>volumeInfo };
+    function notify() { const list = [...data.values()], key = list.map(x => x.symbol).sort().join('|') + '#' + list.filter(x => activePaper(x)).map(x => x.symbol + ':' + x.paper.at).sort().join('|')+'#'+volumeInfo.at; if (key !== lastOrder) {
         lastOrder = key;
         window.dispatchEvent(new Event('v9-u-research-order'));
     } }
     const mounted = new WeakMap();
     function attach(row) { let f = mounted.get(row); if (f && f.box.isConnected)
         return f; const side = row.querySelector('.market-side'); if (!side)
-        return null; const q = create('div', 'v9-all-quote'), qv = create('span'), qa = create('small'); q.append(qv, qa); side.append(q); const box = create('div', 'v9-all-flow'), headline = create('p'), entry = create('p'), exit = create('p'), why = create('p'), evidence = create('p', 'v9-all-evidence'), bounds = create('p', 'v9-all-evidence'), rows = []; headline.style.fontWeight = '700'; box.append(headline, entry, exit); for (const seconds of [5, 10, 30]) {
+        return null; const q = create('div', 'v9-all-quote'), qv = create('span'), qa = create('small'), vol = create('small'); q.append(qv, qa, vol); side.append(q); const box = create('div', 'v9-all-flow'), headline = create('p'), entry = create('p'), exit = create('p'), why = create('p'), evidence = create('p', 'v9-all-evidence'), bounds = create('p', 'v9-all-evidence'), rows = []; headline.style.fontWeight = '700'; box.append(headline, entry, exit); for (const seconds of [5, 10, 30]) {
         const label = create('div', 'v9-flow-label'), buy = create('span'), sell = create('span'), track = create('div', 'v9-flow-track'), b = create('span', 'v9-buy'), s = create('span', 'v9-sell');
         buy.style.color = '#16a34a';
         sell.style.color = '#dc2626';
@@ -34,7 +34,7 @@
         track.append(b, s);
         box.append(label, track);
         rows.push({ seconds, buy, sell, b, s });
-    } box.append(why, evidence, bounds); row.append(box); f = { box, qv, qa, headline, entry, exit, why, evidence, bounds, rows }; mounted.set(row, f); return f; }
+    } box.append(why, evidence, bounds); row.append(box); f = { box, qv, qa, vol, headline, entry, exit, why, evidence, bounds, rows }; mounted.set(row, f); return f; }
     function draw() {
         var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
         queued = false;
@@ -61,6 +61,8 @@
             const legacy = row.querySelector('.market-price');
             set(f.qv, saved ? price(saved.value) : legacy && legacy.textContent !== '—' ? legacy.textContent : '—');
             set(f.qa, saved ? (q ? q.label : '上次报价 · 已过期') + ' · ' + new Date(saved.at).toLocaleTimeString('zh-CN',{hour12:false}) : legacy && legacy.textContent !== '—' ? '旧版参考价 · 未验证' : '尚无报价 · 等待连接');
+            const turnover=st?.quoteVolume24h;
+            set(f.vol,Number.isFinite(turnover)?'24h额 '+amount(turnover)+' '+(st.quoteUnit||'')+(Date.now()-volumeInfo.at>180000?'（旧）':''):'24h额 待更新');
             const flow=usable&&st&&st.detail&&st.tradeFlow; const w30=flow&&flow.windows.find(w=>w.seconds===30);
             const flowLabel=w30&&w30.count>0&&Number.isFinite(w30.buyShare)?(flow.state==='live'?'':'历史 · ')+(w30.state==='partial'?'积累中 · ':'30秒')+(w30.buyShare>=.6?'资金偏买':w30.buyShare<=.4?'资金偏卖':'资金均衡'):'';
             set(f.headline, active ? (isBuy ? '模拟多向已确认' : '模拟空向已确认') + ' · 模拟强度 ' + p.score + '/100' : !usable ? '数据待更新 · 信号无效' : flowLabel ? flowLabel+' · 非进场信号' : st&&st.detail&&st.fresh ? '等待策略复核' : st&&st.detail&&st.connected ? '已连接 · 等待成交' : st&&!st.detail?'等待本行数据':'行情待连接');
@@ -94,7 +96,7 @@
     new MutationObserver(queue).observe(root, { childList: true });
     function accept(d, t) { var _a, _b, _c, _d, _e, _f, _g, _h; if (!d || !Array.isArray(d.venues) || !Number.isFinite(d.serverAt))
         throw Error('invalid'); if(d.serverAt<serverAt&&usable())return;if(d.serverAt!==serverAt||!last){serverAt=d.serverAt;last=performance.now();}
-        const map=new Map();for(const v of d.venues){for(const pair of v.catalogSymbols||[])map.set(pair[0],{symbol:pair[0],quoteUnit:pair[1],detail:false});for(const x of v.symbols||[])map.set(x.symbol,{...x,detail:true});}data=map; const lag = (_a = d.transport) === null || _a === void 0 ? void 0 : _a.eventLag; health = (d.timeSync ? (d.timeSync.ready ? '校时偏差 '+d.timeSync.offsetMs+'ms · 往返 '+d.timeSync.rttMs+'ms · ' : '校时未就绪 '+(d.timeSync.error||'')+' · ') : '') + '加密U本位 ' + d.total + ' 合约 · 排除非加密/未分类 '+d.venues.reduce((n,v)=>n+(v.excluded||0),0)+' · 成交已连接 ' + ((_b = d.connectedCount) !== null && _b !== void 0 ? _b : 0) + '/' + d.total + ' · 报价 ' + ((_c = d.quoteCount) !== null && _c !== void 0 ? _c : 0) + '/' + d.total + ' · 2秒内成交 ' + d.scanned + ' · ' + d.warmed + ' 短窗就绪 · ' + d.activeCount + ' 有效模拟 · 候选盘口 ' + (((_g = (_f = (_e = (_d = d.transport) === null || _d === void 0 ? void 0 : _d.diagnostics) === null || _e === void 0 ? void 0 : _e.channels) === null || _f === void 0 ? void 0 : _f.public) === null || _g === void 0 ? void 0 : _g.state) || '—') + ' · 校时后成交延迟 P95 ' + fmt(lag === null || lag === void 0 ? void 0 : lag.p95, 0) + 'ms · 连接组 '+(d.transport?.diagnostics?.openGroups??'—')+'/'+(d.transport?.diagnostics?.totalGroups??'—')+' · 重连 '+(d.transport?.diagnostics?.reconnectCount??'—')+' · 计算 ' + fmt((_h = d.transport) === null || _h === void 0 ? void 0 : _h.processingMs, 0) + 'ms' + (d.venues.some(v => v.error) ? ' · 目录异常 '+d.venues.filter(v=>v.error).map(v=>String(v.error).slice(0,80)).join('；') : ''); transport = t; error = d.fallback && d.fallback.error ? '备用报价 '+d.fallback.error : ''; notify(); queue(); }
+        const map=new Map();for(const v of d.venues){for(const pair of v.catalogSymbols||[])map.set(pair[0],{symbol:pair[0],quoteUnit:pair[1],quoteVolume24h:pair[2]??null,detail:false});for(const x of v.symbols||[])map.set(x.symbol,{...x,detail:true});}data=map; volumeInfo=d.volume24h||{at:0,count:0,error:''}; const lag = (_a = d.transport) === null || _a === void 0 ? void 0 : _a.eventLag; health = (d.timeSync ? (d.timeSync.ready ? '校时偏差 '+d.timeSync.offsetMs+'ms · 往返 '+d.timeSync.rttMs+'ms · ' : '校时未就绪 '+(d.timeSync.error||'')+' · ') : '') + '加密U本位 ' + d.total + ' 合约 · 排除非加密/未分类 '+d.venues.reduce((n,v)=>n+(v.excluded||0),0)+' · 成交已连接 ' + ((_b = d.connectedCount) !== null && _b !== void 0 ? _b : 0) + '/' + d.total + ' · 报价 ' + ((_c = d.quoteCount) !== null && _c !== void 0 ? _c : 0) + '/' + d.total + ' · 2秒内成交 ' + d.scanned + ' · ' + d.warmed + ' 短窗就绪 · ' + d.activeCount + ' 有效模拟 · 候选盘口 ' + (((_g = (_f = (_e = (_d = d.transport) === null || _d === void 0 ? void 0 : _d.diagnostics) === null || _e === void 0 ? void 0 : _e.channels) === null || _f === void 0 ? void 0 : _f.public) === null || _g === void 0 ? void 0 : _g.state) || '—') + ' · 校时后成交延迟 P95 ' + fmt(lag === null || lag === void 0 ? void 0 : lag.p95, 0) + 'ms · 连接组 '+(d.transport?.diagnostics?.openGroups??'—')+'/'+(d.transport?.diagnostics?.totalGroups??'—')+' · 重连 '+(d.transport?.diagnostics?.reconnectCount??'—')+' · 计算 ' + fmt((_h = d.transport) === null || _h === void 0 ? void 0 : _h.processingMs, 0) + 'ms' + (d.venues.some(v => v.error) ? ' · 目录异常 '+d.venues.filter(v=>v.error).map(v=>String(v.error).slice(0,80)).join('；') : ''); transport = t; error = d.fallback && d.fallback.error ? '备用报价 '+d.fallback.error : ''; notify(); queue(); }
     const visible = () => !document.hidden && document.body.dataset.proView === 'market';
     function close(){if(request)request.abort();}
     function wantedSymbols(){
