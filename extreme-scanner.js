@@ -139,6 +139,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     }
     let timer = null, active = false, loading = false, cache = null, computed = 0, nextCatalog = 0, markSocket = null, markAt = 0, markNext = 0, markFail = 0;
     let restBusy = false, restNext = 0, restError = '', restAt = 0, generation = 0; const quotes = new Map();
+    let volumes=new Map(),volumeAt=0,volumeNext=0,volumeBusy=false,volumeError='';
     let bookSocket=null,bookSet=new Set(),bookTarget=new Set(),bookOpened=false,bookNext=0,bookCheck=0,bookAt=0,bookFail=0,bookSeq=0;
     function clearBook(symbol){const s=states.get(symbol);if(s){s.book=null;s.bookOnline=false;s.paper=null;s.pending=null;}}
     function closeBook(retry=true){const w=bookSocket;bookSocket=null;bookOpened=false;for(const x of bookSet)clearBook(x);bookSet.clear();bookNext=retry?clock()+Math.min(30000,1000*2**Math.min(bookFail++,5))+Math.random()*500:Infinity;try{if(w)w.close();}catch{}}
@@ -403,6 +404,29 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         } catch(e) { if (gen === generation) { restError = String(e.message || e).slice(0,100); interval = Math.max(interval,30000); } }
         finally { clearTimeout(timeout); restBusy = false; restNext = clock()+interval; }
     }
+    // Exchange rolling 24h quote turnover, sampled in one low-frequency public request.
+    // Not used by the short-window direction model.
+    async function refreshVolumes(){
+        if(volumeBusy||!active||!states.size)return;
+        volumeBusy=true;const gen=generation;let interval=60000;
+        const c=new AbortController(),timeout=setTimeout(()=>c.abort(),10000);
+        try{
+            const r=await fetcher('https://fapi.binance.com/fapi/v1/ticker/24hr',{signal:c.signal,cache:'no-store'});
+            if(!r.ok){if(r.status===429||r.status===418)interval=300000;throw Error('HTTP '+r.status);}
+            const rows=await r.json();
+            if(!Array.isArray(rows))throw Error('invalid turnover response');
+            if(!active||generation!==gen)return;
+            const next=new Map();
+            for(const x of rows){
+                if(!x||!states.has(x.symbol)||x.quoteVolume===null||x.quoteVolume===undefined||String(x.quoteVolume).trim()==='')continue;
+                const v=Number(x.quoteVolume);
+                if(Number.isFinite(v)&&v>=0)next.set(x.symbol,v);
+            }
+            if(!next.size)throw Error('no matching turnover');
+            volumes=next;volumeAt=clock();volumeError='';cache=null;
+        }catch(e){if(gen===generation){volumeError=String(e.message||e).slice(0,80);interval=Math.max(interval,60000);}}
+        finally{clearTimeout(timeout);volumeBusy=false;volumeNext=clock()+interval;}
+    }
     function tick() { if (!active)
         return; const now = clock(); if(!syncBusy&&now>=syncNext) void calibrate(); if (now >= nextCatalog && !loading)
         void catalog(); if (markSocket && now - markAt > 10000)
@@ -415,6 +439,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             connect(g, now);
     } selectBooks(now);
     if(now>=restNext&&!restBusy&&states.size&&(!markSocket||now-markAt>8000||![...states.values()].some(x=>x.markTime!==null&&exchangeNow(now)-x.markTime<=4000)))void refreshQuotes();
+    if(now>=volumeNext&&!volumeBusy&&states.size)void refreshVolumes();
     if (!cache || now - computed >= 500) compute(now); }
     function compute(now) {
         var _a, _b;
@@ -453,18 +478,18 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             const warmed=observed&&windows[2]&&windows[2].state==='ready',markFresh=timeOK&&s.markTime!==null&&Math.abs(now-s.markTime)<=4000;
             s.view={end,paper,windows};
             const backup = quotes.get(s.symbol);
-            symbols.push({ restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, lastObservedPrice:s.price, lastObservedPriceAt:s.last, quoteUnit: s.unit, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流重连中' : s.resumePending ? '等待首笔成交核对连续性' : delayed ? '成交传输延迟 · 历史资金仅观察' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed:!!warmed, lastTradeAgeMs: age, tradeFlow: { state: observed ? 'live' : windows.length ? 'historical' : 'waiting', ageMs: flowAt===null?null:Math.max(0,now-flowAt), at:flowAt, windows } });
+            symbols.push({ quoteVolume24h:volumes.has(s.symbol)?volumes.get(s.symbol):null, restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, lastObservedPrice:s.price, lastObservedPriceAt:s.last, quoteUnit: s.unit, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流重连中' : s.resumePending ? '等待首笔成交核对连续性' : delayed ? '成交传输延迟 · 历史资金仅观察' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed:!!warmed, lastTradeAgeMs: age, tradeFlow: { state: observed ? 'live' : windows.length ? 'historical' : 'waiting', ageMs: flowAt===null?null:Math.max(0,now-flowAt), at:flowAt, windows } });
         }
         const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, excluded: v.excluded || 0, unknown: v.unknown || 0, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
         const l = [...states.values()].filter(s => s.lagSeenLocal!==null && localNow-s.lagSeenLocal<=5000 && Number.isFinite(s.observedLag)).map(s=>s.observedLag).sort((a,b)=>a-b);
         computed = localNow;
-        cache = { timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0), reconnectCount,lastDisconnect,openGroups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size, channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
+        cache = { volume24h:{at:volumeAt,count:symbols.filter(x=>x.quoteVolume24h!==null).length,error:volumeError}, timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0), reconnectCount,lastDisconnect,openGroups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size, channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
         return cache;
     }
     function snapshot() { const now = clock(); return cache && now - computed < 750 ? cache : compute(now); }
     function start() { var _a; if (active)
         return; active = true; nextCatalog = 0; markNext = 0; tick(); timer = setInterval(tick, 250); (_a = timer.unref) === null || _a === void 0 ? void 0 : _a.call(timer); }
-    function stop() { active = false; generation++; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); closeBook(false); bookTarget.clear(); bookCheck=0; bookNext=0; for (const g of groups.values())
+    function stop() { active = false; generation++;volumes.clear();volumeAt=0;volumeNext=0;volumeError=''; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); closeBook(false); bookTarget.clear(); bookCheck=0; bookNext=0; for (const g of groups.values())
         disconnect(g, false); groups.clear(); states.clear(); for (const v of venues)
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
