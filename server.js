@@ -13,7 +13,7 @@ const {createPro2}=require('./pro2-engine');
 const {createPro2Trades}=require('./pro2-trades');
 const {createResearch:createHft60}=require('./hft60-research');
 const hft60Page=require('./hft60-page');
-const {createExtremeScanner}=require('./extreme-scanner');
+const {createExtremeScanner,isCryptoContract}=require('./extreme-scanner');
 
 const PORT=Number(process.env.PORT||3088);
 const ENABLE_LEGACY=false; // Five-contract mode: no legacy scanning or paper polling.
@@ -1704,7 +1704,7 @@ const publicCatalog=new Map();let catalogTimer=null,catalogBusy=false;
 function catalogRows(venue,info,tickers,t){
   if(!Array.isArray(info?.symbols)||!Array.isArray(tickers))throw Error('invalid catalog');
   const tick=new Map(tickers.map(x=>[x.symbol,x]));
-  return info.symbols.filter(x=>(x.status||x.contractStatus)==='TRADING'&&x.contractType&&x.contractType!=='NONE').map(x=>{
+  return info.symbols.filter(x=>(x.status||x.contractStatus)==='TRADING'&&x.contractType&&x.contractType!=='NONE'&&isCryptoContract(x)).map(x=>{
     const q=tick.get(x.symbol),px=Number(q?.lastPrice),chg=Number(q?.priceChangePercent),at=Number(q?.closeTime);
     return {symbol:venue.prefix+x.symbol,displaySymbol:x.symbol,exchange:venue.key==='binance_coin'?'coin':'binance',exchangeLabel:venue.label,contractSize:Number(x.contractSize)||0,quoteAsset:x.quoteAsset||'',contractType:x.contractType,price:Number.isFinite(px)&&px>0?px:null,change24h:Number.isFinite(chg)?chg:null,priceAt:Number.isFinite(at)&&at>0?at:0,quoteVolume24h:venue.key==='binance'?Number(q?.quoteVolume)||0:0,ready:false,selected:false,multi:false,matches:[],direction:'neutral',quoteOnly:true,reason:'仅公开行情 · 未运行研究模型',stale:!Number.isFinite(at)||t-at>45000||at>t+1000};
   });
