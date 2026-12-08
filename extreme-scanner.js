@@ -2,6 +2,12 @@
 // Research-only paper signal. Heuristic score, not a probability.
 const MODEL = 'V9-FLOW-U-4';
 const BOOK_LIMIT = 24;
+// Only exchange-classified digital assets. Unknown types are not silently treated as crypto.
+function isCryptoContract(x) {
+    if(!x || String(x.underlyingType||'').trim().toUpperCase()!=='COIN') return false;
+    const tags=Array.isArray(x.underlyingSubType)?x.underlyingSubType:[x.underlyingSubType];
+    return !tags.some(t=>typeof t==='string' && /(?:^|[^A-Z])(?:TRAD[ _-]?FI|EQUIT(?:Y|IES)|STOCKS?|ETF|COMMODIT(?:Y|IES)|FOREX|FX|PRE[ _-]?IPO|SECURIT(?:Y|IES)|INDEX)(?:$|[^A-Z])/i.test(t));
+}
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const sum = (s, from, to) => { var _a, _b; let buy = 0, sell = 0, n = 0, first = null, last = null, hi = 0, lo = Infinity, largeBuy = 0, largeSell = 0; for (let k = from; k < to; k += 1000) {
     const b = s.bins.get(k);
@@ -94,7 +100,7 @@ function updatePaper(s, now, fresh, end) {
     return s.paper;
 }
 function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSocket(url), log = () => { }, fetcher = globalThis.fetch } = {}) {
-    const venues = [{ id: 'binance', label: '币安U本位', rest: 'https://fapi.binance.com/fapi/v1/exchangeInfo', base: 'wss://fstream.binance.com', prefix: '' }];
+    const venues = [{ id: 'binance', label: '币安U本位 · 仅加密货币', rest: 'https://fapi.binance.com/fapi/v1/exchangeInfo', base: 'wss://fstream.binance.com', prefix: '' }];
     const states = new Map(), groups = new Map();
     // Independently compare Binance server time with the local clock. Never infer clock offset from delayed WebSocket messages.
     let sync = null, syncBusy = false, syncNext = 0, syncError = '正在校时', syncEpoch = 0;
@@ -327,10 +333,14 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             const d = await r.json();
             if (!active)
                 return;
-            const rows = (_a = d.symbols) === null || _a === void 0 ? void 0 : _a.filter(x => (x.status || x.contractStatus) === 'TRADING' && x.contractType && x.contractType !== 'NONE' && typeof x.symbol === 'string' && x.symbol.length > 0 && x.symbol.length <= 80 && !/[/?#\s]/.test(x.symbol) && (v.id !== 'coin' || +x.contractSize > 0));
-            if (!(rows === null || rows === void 0 ? void 0 : rows.length))
-                throw Error('empty catalog');
+            const eligible = (_a = d.symbols) === null || _a === void 0 ? void 0 : _a.filter(x => (x.status || x.contractStatus) === 'TRADING' && x.contractType && x.contractType !== 'NONE' && typeof x.symbol === 'string' && x.symbol.length > 0 && x.symbol.length <= 80 && !/[/?#\s]/.test(x.symbol) && (v.id !== 'coin' || +x.contractSize > 0));
+            if(!Array.isArray(eligible)||!eligible.length)throw Error('empty catalog');
+            const rows=eligible.filter(isCryptoContract);
+            v.excluded=eligible.length-rows.length;
+            v.unknown=eligible.filter(x=>!String(x.underlyingType||'').trim()).length;
             reconcile(v, rows);
+            log('FLOWALL crypto-only included='+rows.length+' excluded='+v.excluded+' unknown='+v.unknown);
+            if(!rows.length)throw Error('没有交易所明确标为加密货币的合约');
             v.catalogAt = clock();
             v.error = '';
         }
@@ -434,7 +444,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             const backup = quotes.get(s.symbol);
             symbols.push({ restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, quoteUnit: s.unit, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流未连接' : delayed ? '成交传输延迟' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed, lastTradeAgeMs: age, tradeFlow: { state: observed ? 'live' : 'stale', ageMs: age, windows: observed ? windows : [] } });
         }
-        const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
+        const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, excluded: v.excluded || 0, unknown: v.unknown || 0, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
         const l = [...states.values()].filter(s => s.lagSeenLocal!==null && localNow-s.lagSeenLocal<=5000 && Number.isFinite(s.observedLag)).map(s=>s.observedLag).sort((a,b)=>a-b);
         computed = localNow;
         cache = { timeSync:{ready:timeOK,offsetMs:sync?Math.round(sync.offset):null,rttMs:sync?Math.round(sync.rtt):null,uncertaintyMs:sync?sync.uncertainty:null,error:syncError}, fallback: { at: restAt, error: restError, count: quotes.size }, serverAt: localNow, exchangeAt: now, intervalMs: 500, total: symbols.length, scanned: symbols.filter(s => s.fresh).length, warmed: symbols.filter(s => s.fresh && s.warmed).length, connectedCount: symbols.filter(s => s.connected).length, quoteCount: symbols.filter(s => s.price != null || s.mid != null || s.mark != null).length, activeCount: symbols.filter(x => { var _a; return ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active'; }).length, signals: [], recent: [], venues: output, transport: { mode: 'WebSocket', eventLag: { n: l.length, avg: l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, p95: l.length ? l[Math.ceil(l.length * .95) - 1] : null, max: l.length ? l[l.length - 1] : null }, processingMs: performance.now() - started, diagnostics: { gapCount: [...states.values()].reduce((n, s) => n + s.gaps, 0), channels: { market: { state: symbols.filter(s => s.fresh).length + '/' + symbols.length }, public: { state: symbols.filter(s => s.bookFresh).length + '/' + bookTarget.size, candidates:bookTarget.size, limit:BOOK_LIMIT } } } } };
@@ -448,4 +458,4 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
 }
-module.exports = { createExtremeScanner, plan, updatePaper };
+module.exports = { createExtremeScanner, plan, updatePaper, isCryptoContract };
