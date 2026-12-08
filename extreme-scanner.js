@@ -579,7 +579,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
                 paper = s.view.paper;
             auditPaper(s,paper,now,fresh,qfresh);
             const stage=!timeOK?'校时未就绪':!s.tradeOnline?'连接中断':s.repair?'成交补查':s.resumePending?'等待连续成交':!fresh?(continuous?'暂无新鲜成交':'成交延迟'):!qfresh?(s.pending?'复核等待盘口':(s.preflight&&s.preflight.reason)||'候选盘口待就绪'):paper.state==='active'?'有效模拟':String(paper.reason||'等待策略').replace(/\d+\/\d+秒?/g,'进度');
-            stages[stage]=(stages[stage]||0)+1;
+            const bucket=stage.replace(/\d+\/\d+秒?/g,'进度');stages[bucket]=(stages[bucket]||0)+1;
             // Live windows use exchange time; delayed windows end at the last observed fill.
             // A delayed stream is not a live signal even though its recorded fills are real.
             const recentLag=s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<5000&&Math.abs(s.observedLag)>limit;
