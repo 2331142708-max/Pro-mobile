@@ -23,6 +23,21 @@ const sum = (s, from, to) => { var _a, _b; let buy = 0, sell = 0, n = 0, first =
     largeBuy += b[7] || 0;
     largeSell += b[8] || 0;
 } const total = buy + sell; return { buy, sell, n, first, last, hi, lo, total, imb: total ? (buy - sell) / total : 0, ret: first && last ? (last / first - 1) : 0, largeBuy, largeSell }; };
+function displayWindows(s,flowEnd,now){
+  const first=Math.max(s.first,s.connectedAt===null?s.first:s.connectedAt);
+  const start=Math.floor(first/1000)*1000;
+  const windows=[];let buy=0,sell=0,count=0,previous=0;
+  for(const seconds of [5,10,30,180,300,600]){
+    for(let offset=previous+1;offset<=seconds;offset++){
+      const k=flowEnd-offset*1000;if(k<start)break;
+      const b=s.bins.get(k);if(b){buy+=b[0];sell+=b[1];count+=b[2];}
+    }
+    const coverage=Math.max(0,Math.min(seconds,Math.floor((flowEnd-first)/1000)));
+    windows.push({seconds,state:coverage>=seconds?'ready':'partial',coverageSeconds:coverage,buy,sell,count,buyShare:buy+sell?buy/(buy+sell):null,at:Math.min(flowEnd,now)});
+    previous=seconds;
+  }
+  return windows;
+}
 function plan(s, now, fresh, end, preflight = false) {
     if (!fresh) return {state:'waiting',reason:'等待新鲜成交与盘口'};
     if (s.first === null || s.first > end - 180000) return {state:'waiting',reason:'策略样本积累 '+Math.max(0,Math.min(180,Math.floor((end-(s.first===null?end:s.first))/1000)))+'/180秒'};
@@ -332,7 +347,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         if (k > s.prune) {
             s.prune = k;
             for (const x of s.bins.keys()) {
-                if (x < k - 185000)
+                if (x < k - 605000)
                     s.bins.delete(x);
                 else
                     break;
@@ -589,11 +604,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             const flowEnd=observed?end:s.last!==null?Math.floor(s.last/1000)*1000+1000:null;
             let windows=[];
             if(flowEnd!==null&&s.first!==null){
-              windows=[5,10,30].map(seconds=>{
-                const begin=flowEnd-seconds*1000,first=Math.max(s.first,s.connectedAt===null?s.first:s.connectedAt),from=Math.max(begin,Math.floor(first/1000)*1000);
-                const w=sum(s,from,flowEnd),coverage=Math.max(0,Math.min(seconds,Math.floor((flowEnd-first)/1000)));
-                return {seconds,state:coverage>=seconds?'ready':'partial',coverageSeconds:coverage,buy:w.buy,sell:w.sell,count:w.n,buyShare:w.total?w.buy/w.total:null,at:Math.min(flowEnd,now)};
-              });
+              windows=displayWindows(s,flowEnd,now);
               // Save only real observed windows. On disconnect retain the last dated snapshot.
               if(windows.some(w=>w.count>0))s.lastObserved={windows,at:Math.min(flowEnd,now)};
             }

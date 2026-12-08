@@ -26,14 +26,14 @@
     const mounted = new WeakMap();
     function attach(row) { let f = mounted.get(row); if (f && f.box.isConnected)
         return f; const side = row.querySelector('.market-side'); if (!side)
-        return null; const q = create('div', 'v9-all-quote'), qv = create('span'), qa = create('small'), vol = create('small'); vol.style.minHeight='0'; q.append(qv, qa, vol); side.append(q); const box = create('div', 'v9-all-flow'), headline = create('p'), entry = create('p'), exit = create('p'), why = create('p'), evidence = create('p', 'v9-all-evidence'), bounds = create('p', 'v9-all-evidence'), rows = []; headline.style.fontWeight = '700'; box.append(headline, entry, exit); for (const seconds of [5, 10, 30]) {
+        return null; const q = create('div', 'v9-all-quote'), qv = create('span'), qa = create('small'), vol = create('small'); vol.style.minHeight='0'; q.append(qv, qa, vol); side.append(q); const box = create('div', 'v9-all-flow'), headline = create('p'), entry = create('p'), exit = create('p'), why = create('p'), evidence = create('p', 'v9-all-evidence'), bounds = create('p', 'v9-all-evidence'), rows = []; headline.style.fontWeight = '700'; box.append(headline, entry, exit); for (const seconds of [180, 300, 600]) {
         const label = create('div', 'v9-flow-label'), buy = create('span'), sell = create('span'), track = create('div', 'v9-flow-track'), b = create('span', 'v9-buy'), s = create('span', 'v9-sell');
         buy.style.color = '#16a34a';
         sell.style.color = '#dc2626';
-        label.append(create('span', '', seconds + '秒'), buy, sell);
+        const period=create('span', '', seconds / 60 + '分钟'); label.append(period, buy, sell);
         track.append(b, s);
         box.append(label, track);
-        rows.push({ seconds, buy, sell, b, s });
+        rows.push({ seconds, period, buy, sell, b, s });
     } box.append(why, evidence, bounds); row.append(box); f = { box, qv, qa, vol, headline, entry, exit, why, evidence, bounds, rows }; mounted.set(row, f); return f; }
     function draw() {
         var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
@@ -63,8 +63,8 @@
             set(f.qa, saved ? (q ? q.label : '上次报价 · 已过期') + ' · ' + new Date(saved.at).toLocaleTimeString('zh-CN',{hour12:false}) : legacy && legacy.textContent !== '—' ? '旧版参考价 · 未验证' : '尚无报价 · 等待连接');
             const turnover=st?.quoteVolume24h;
             set(f.vol,Number.isFinite(turnover)?'24h额 '+amount(turnover)+' '+(st.quoteUnit||'')+(Date.now()-volumeInfo.at>180000?'（旧）':''):'24h额 待更新');
-            const storedFlow=st&&st.detail&&st.tradeFlow;const flow=storedFlow?(usable?storedFlow:{...storedFlow,state:'historical'}):null; const w30=flow&&flow.windows.find(w=>w.seconds===30);
-            const flowLabel=w30&&w30.count>0&&Number.isFinite(w30.buyShare)?(flow.state==='live'?'':'历史 · ')+(w30.state==='partial'?'积累中 · ':'30秒')+(w30.buyShare>=.6?'资金偏买':w30.buyShare<=.4?'资金偏卖':'资金均衡'):'';
+            const storedFlow=st&&st.detail&&st.tradeFlow;const flow=storedFlow?(usable?storedFlow:{...storedFlow,state:'historical'}):null; const w30=flow&&flow.windows.find(w=>w.seconds===180);
+            const flowLabel=w30&&w30.count>0&&Number.isFinite(w30.buyShare)?(flow.state==='live'?'':'历史 · ')+(w30.state==='partial'?'3分钟积累中 · ':'3分钟')+(w30.buyShare>=.6?'资金偏买':w30.buyShare<=.4?'资金偏卖':'资金均衡'):'';
             set(f.headline, active ? (isBuy ? '模拟多向已确认' : '模拟空向已确认') + ' · 模拟强度 ' + p.score + '/100' : !usable ? (flowLabel||'数据待更新')+' · 信号无效' : flowLabel ? flowLabel+' · 非进场信号' : st&&st.detail&&st.fresh ? '等待策略复核' : st&&st.detail&&st.connected ? '已连接 · 等待成交' : st&&!st.detail?'等待本行数据':'行情待连接');
             f.headline.style.color = active ? (isBuy ? '#16a34a' : '#dc2626') : '#888';
             set(f.entry, active ? '模拟入场 ' + price(p.entry) + ' · 持仓 ' + p.hold + '秒 / 剩 ' + p.remaining + '秒' : '模拟入场：未确认 · 暂无持仓计划');
@@ -78,6 +78,7 @@
                 const hasData=!!(w&&(w.state==='ready'||w.state==='partial'));
                 const isNew=!!(hasData&&flow.state==='live');
                 if(hasData)lastFlows.set(flowKey,w);else w=lastFlows.get(flowKey);
+                set(r.period,r.seconds/60+'分钟'+(w&&w.state==='partial'?' '+w.coverageSeconds+'/'+r.seconds+'秒':''));
                 const oldLabel=isNew?(w.state==='partial'?'（积累）':''):'（历史）';
                 const ok = w && (w.state==='ready'||w.state==='partial') && Number.isFinite(w.buyShare), share = ok ? Math.max(0, Math.min(1, w.buyShare)) : 0;
                 const zero = (w === null || w === void 0 ? void 0 : w.state) === 'ready' && w.count === 0;
