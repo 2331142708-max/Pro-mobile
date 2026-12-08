@@ -1,12 +1,24 @@
-// Read-only page stream. Called only after the existing endpoint authorization.
+// Read-only authenticated market transport.
 'use strict';
 let clients=0;
-function serve(req,res,snapshot){
+function pageSnapshot(snap,params){
+ const wanted=new Set(String(params.get('symbols')||'').slice(0,4096).split(',').filter(Boolean).slice(0,48));
+ const venues=(snap.venues||[]).map(v=>{
+  const rows=v.symbols||[];
+  return {...v,catalogSymbols:rows.map(x=>[x.symbol,x.quoteUnit]),symbols:rows.filter((x,i)=>wanted.has(x.symbol)||(!wanted.size&&i<24)||(x.paper&&x.paper.state==='active'))};
+ });
+ return {...snap,venues,signals:[],recent:[],pageMode:true};
+}
+function serve(req,res,snapshot,authorize=()=>true){
  if(clients>=16){res.writeHead(503,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end('Busy');return;}
- clients++;let timer,expiry,closed=false;
+ clients++;let timer,expiry,closed=false,lastSent=0,blocked=0;
  function finish(){if(closed)return;closed=true;clients--;clearInterval(timer);clearTimeout(expiry);if(!res.destroyed&&!res.writableEnded)res.end();}
  res.once('close',finish);res.once('error',finish);req.once('aborted',finish);
- function send(){if(closed)return;try{if(res.destroyed||res.writableEnded||res.writableNeedDrain){finish();return;}const frame='data: '+JSON.stringify(snapshot())+'\n\n';if(!res.write(frame))finish();}catch{finish();}}
- try{res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});res.flushHeaders?.();send();if(!closed){timer=setInterval(send,250);expiry=setTimeout(finish,10000);timer.unref?.();expiry.unref?.();}}catch{finish();}
+ function send(){if(closed)return;try{
+  if(!authorize()||res.destroyed||res.writableEnded){finish();return;}
+  if(res.writableNeedDrain){if(!blocked)blocked=Date.now();if(Date.now()-blocked>5000)finish();return;}
+  blocked=0;const d=snapshot();if(d.serverAt===lastSent)return;lastSent=d.serverAt;res.write('data: '+JSON.stringify(d)+'\n\n');
+ }catch{finish();}}
+ try{res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});if(res.flushHeaders)res.flushHeaders();send();if(!closed){timer=setInterval(send,1000);expiry=setTimeout(finish,60000);if(timer.unref)timer.unref();if(expiry.unref)expiry.unref();}}catch{finish();}
 }
-module.exports={serve};
+module.exports={serve,pageSnapshot};
