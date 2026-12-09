@@ -34,7 +34,10 @@
     const EDGE_PAUSE_MS=10000,EDGE_HISTORY_LIMIT=24;
     function reconcileEdge(records,rows,ok,now,receivedAt){
         const bySymbol=new Map(rows.map(x=>[x.symbol,x]));
-        const ranked=ok?rows.filter(x=>x.fresh&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')&&Number.isFinite(x.edge.at)).sort((a,b)=>(b.edge.quality?.score??-1)-(a.edge.quality?.score??-1)||Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol)).slice(0,12):[];
+        const eligible=rows.filter(x=>x.fresh&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')&&Number.isFinite(x.edge.at)).sort((a,b)=>(b.edge.quality?.score??-1)-(a.edge.quality?.score??-1)||Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol)) .slice(0,12);
+        const ranked=ok?eligible:[];
+        // A delayed response can seed historical cards, never live cards.
+        if(!ok&&receivedAt){for(const x of eligible){const prev=records.get(x.symbol);if(!prev)records.set(x.symbol,{row:x,seen:receivedAt-EDGE_PAUSE_MS,state:'historical',reason:'收到延迟快照 · 非实时',previousDirection:null,reversalUntil:0});}}
         const selected=new Set(ranked.map(x=>x.symbol));
         for(const x of ranked){
             const previous=records.get(x.symbol);
@@ -106,13 +109,15 @@
         if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
         if(marketView!=='realtime')return;
         const ag=edgeAuditInfo?.groups,rate=g=>g?.settled?fmt(100*g.correct/g.settled,1)+'%':'—';
-        set(edgeNote,'规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+' · 无效 '+ag.all.invalid:' · 等待对照样本')+'；非入场确认。');
+        set(edgeNote,'规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
         const ordered=shownLive.slice().sort((a,b)=>Number(!!b.row.edge.scenario)-Number(!!a.row.edge.scenario)||(b.row.edge.quality?.score??-1)-(a.row.edge.quality?.score??-1)||Number(b.row.edge.strength==='较强')-Number(a.row.edge.strength==='较强')||b.row.edge.weight-a.row.edge.weight||a.row.symbol.localeCompare(b.row.symbol));
         renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。':'尚未收到有效观察，等待新鲜行情。');
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
     function usable() { return !!last && performance.now() - last + snapshotRtt < 2000; }
+    let fallbackNotice='', lastPacketAt=0;
+    function snapshotAge(d,elapsed){const age=Number.isFinite(d.pageBuiltAt)?Math.max(0,d.pageBuiltAt-d.serverAt):Infinity;return elapsed+age;}
     function activePaper(x) { var _a; return usable() && (x === null || x === void 0 ? void 0 : x.fresh) && (x === null || x === void 0 ? void 0 : x.bookFresh) && ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active' ? x.paper : null; }
     const dailyCurrent=()=>dailyInfo&&dailyInfo.day===new Date(Date.now()+28800000).toISOString().slice(0,10)?dailyInfo:null;
     window.__v9UResearch = { setView:(view,query,exchange)=>{marketView=view;edgeQuery=query||'';edgeExchange=exchange||'all';queue();}, dailyInfo:dailyCurrent, daily:s=>dailyCurrent()?dailyRows.get(s)||null:null, catalog: () => data.size ? [...data.values()] : null, paper: s => activePaper(data.get(s)), turnover: s => data.get(s)?.quoteVolume24h??null, turnoverInfo:()=>volumeInfo };
@@ -202,7 +207,7 @@
         set(monitorTitle,isUsable?'一级候选 '+(auditInfo.candidates??0)+' · 二级复核 '+(auditInfo.reviewing??0)+' · 三级确认 '+(auditInfo.activeCount??0)+' · 暂停 '+(auditInfo.paused??0):'信号观察 · 数据待更新');
         const lines=isUsable?[...observations.slice(0,24).map(x=>x.symbol+' '+observationText(x.observation)+' · '+x.observation.reason),...recentLines]:['数据待更新 · 所有观察暂不可用'];set(monitorList,lines.length?lines.join('\n'):'暂无候选，等待真实条件满足');
         set(monitorEnds,(auditInfo.recentEnds||[]).slice(0,10).map(x=>x.symbol+' · '+(x.status==='invalid'?'失效':'结束')+' · '+Math.round(x.durationMs/1000)+'秒 · '+x.reason).join('\n')||'本进程暂无结束记录');monitorEnds.style.whiteSpace='pre-line';
-        set(status, (isUsable ? health + ' · ' + transport : '页面快照待更新 · 已隐藏过期信号' + (last ? ' · 上次快照 '+Math.floor((performance.now()-last)/1000)+'秒前' : ' · 尚未收到快照')) + (error ? ' · '+error : '') + ' · 模拟研究');
+        set(status, (isUsable ? health + ' · ' + transport : '页面快照待更新 · 已隐藏过期信号' + (last ? ' · 上次快照 '+Math.floor((performance.now()-last)/1000)+'秒前' : ' · 尚未收到快照')) + (error ? ' · '+error : '') + (fallbackNotice?' · '+fallbackNotice:'') + (!isUsable&&last?' · 上次后台诊断（历史）：'+health:'') + ' · 模拟研究');
     }
     function queue() { if (!queued) {
         queued = true;
@@ -210,36 +215,38 @@
     } }
     new MutationObserver(queue).observe(root, { childList: true });
     function accept(d, t, elapsed) { var _a, _b, _c, _d, _e, _f, _g, _h; if (!d || !Array.isArray(d.venues) || !Number.isFinite(d.serverAt))
-        throw Error('invalid'); if(d.serverAt<serverAt)return;if(d.serverAt!==serverAt||!last){serverAt=d.serverAt;last=performance.now();snapshotRtt=elapsed;const updated=$('updated');if(updated)set(updated,new Date(serverAt).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}));}
-        const map=new Map();for(const v of d.venues){for(const pair of v.catalogSymbols||[])map.set(pair[0],{symbol:pair[0],quoteUnit:pair[1],quoteVolume24h:pair[2]??null,detail:false});for(const x of v.symbols||[])map.set(x.symbol,{...x,detail:true});}data=map; edgeInfo=d.edgeInfo||{count:0}; edgeAuditInfo=d.edgeAudit||null; auditInfo={...d.paperAudit,activeCount:d.activeCount}; dailyInfo=d.dailySignals&&Array.isArray(d.dailySignals.rows)?d.dailySignals:null;dailyRows=new Map((dailyInfo?.rows||[]).map(x=>[x.symbol,x])); volumeInfo=d.volume24h||{at:0,count:0,error:''}; const lag = (_a = d.transport) === null || _a === void 0 ? void 0 : _a.eventLag; health = (d.timeSync ? (d.timeSync.ready ? '校时偏差 '+d.timeSync.offsetMs+'ms · 往返 '+d.timeSync.rttMs+'ms · ' : '校时未就绪 '+(d.timeSync.error||'')+' · ') : '') + '加密U本位 ' + d.total + ' 合约 · 排除非加密/未分类 '+d.venues.reduce((n,v)=>n+(v.excluded||0),0)+' · 成交已连接 ' + ((_b = d.connectedCount) !== null && _b !== void 0 ? _b : 0) + '/' + d.total + ' · 报价 ' + ((_c = d.quoteCount) !== null && _c !== void 0 ? _c : 0) + '/' + d.total + ' · 2秒内成交 ' + d.scanned + ' · ' + d.warmed + ' 短窗就绪 · ' + d.activeCount + ' 有效模拟 · 本进程累计确认 '+(d.paperAudit?.confirmed??'—')+' · 失效 '+(d.paperAudit?.invalid??'—')+' · 结束 '+(d.paperAudit?.completed??'—')+(d.paperAudit?.last?' · 最近确认 '+d.paperAudit.last.symbol+' '+new Date(d.paperAudit.last.at).toLocaleTimeString('zh-CN',{hour12:false}):'')+' · 候选盘口 ' + (((_g = (_f = (_e = (_d = d.transport) === null || _d === void 0 ? void 0 : _d.diagnostics) === null || _e === void 0 ? void 0 : _e.channels) === null || _f === void 0 ? void 0 : _f.public) === null || _g === void 0 ? void 0 : _g.state) || '—') + ' · 校时后成交延迟 P95 ' + fmt(lag === null || lag === void 0 ? void 0 : lag.p95, 0) + 'ms · 交易所发布P95 '+fmt(d.transport?.publishLagP95,0)+'ms · 连接组 '+(d.transport?.diagnostics?.openGroups??'—')+'/'+(d.transport?.diagnostics?.totalGroups??'—')+' · 成交补查 '+(d.transport?.diagnostics?.repairPending??0)+' / 已补齐 '+(d.transport?.diagnostics?.repairOK??0)+' / 失败 '+(d.transport?.diagnostics?.repairFailed??0)+' · 成交流断线 '+(d.transport?.diagnostics?.reconnectCount??'—')+' · 重叠切换 '+(d.transport?.diagnostics?.handoffCount??'—')+' · 切换失败 '+(d.transport?.diagnostics?.shadowFailures??'—')+' · 最近断线 '+(d.transport?.diagnostics?.lastDisconnect||'无')+' · 事件循环延迟 '+fmt(d.transport?.diagnostics?.loopDelayMs,0)+'ms · 计算 ' + fmt((_h = d.transport) === null || _h === void 0 ? void 0 : _h.processingMs, 0) + 'ms' + (d.venues.some(v => v.error) ? ' · 目录异常 '+d.venues.filter(v=>v.error).map(v=>String(v.error).slice(0,80)).join('；') : ''); if(d.paperAudit?.stages){health+=' · 主要未确认原因 '+Object.entries(d.paperAudit.stages).filter(([k])=>k!=='有效模拟').sort((a,b)=>b[1]-a[1]).slice(0,4).map(([k,v])=>k+' '+v+'只').join(' / ');} transport = t; error = d.fallback && d.fallback.error ? '备用报价 '+d.fallback.error : ''; notify(); queue(); }
+        throw Error('invalid'); if(d.serverAt<serverAt)return;lastPacketAt=performance.now();if(d.serverAt!==serverAt||!last){serverAt=d.serverAt;last=lastPacketAt;snapshotRtt=snapshotAge(d,elapsed);const updated=$('updated');if(updated)set(updated,new Date(serverAt).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}));}
+        const map=new Map();for(const v of d.venues){for(const pair of v.catalogSymbols||[])map.set(pair[0],{symbol:pair[0],quoteUnit:pair[1],quoteVolume24h:pair[2]??null,detail:false});for(const x of v.symbols||[])map.set(x.symbol,{...x,detail:true});}data=map; edgeInfo=d.edgeInfo||{count:0}; edgeAuditInfo=d.edgeAudit||null; auditInfo={...d.paperAudit,activeCount:d.activeCount}; dailyInfo=d.dailySignals&&Array.isArray(d.dailySignals.rows)?d.dailySignals:null;dailyRows=new Map((dailyInfo?.rows||[]).map(x=>[x.symbol,x])); volumeInfo=d.volume24h||{at:0,count:0,error:''}; const lag = (_a = d.transport) === null || _a === void 0 ? void 0 : _a.eventLag; health = (d.timeSync ? (d.timeSync.ready ? '校时偏差 '+d.timeSync.offsetMs+'ms · 往返 '+d.timeSync.rttMs+'ms · ' : '校时未就绪 '+(d.timeSync.error||'')+' · ') : '') + '加密U本位 ' + d.total + ' 合约 · 排除非加密/未分类 '+d.venues.reduce((n,v)=>n+(v.excluded||0),0)+' · 成交已连接 ' + ((_b = d.connectedCount) !== null && _b !== void 0 ? _b : 0) + '/' + d.total + ' · 报价 ' + ((_c = d.quoteCount) !== null && _c !== void 0 ? _c : 0) + '/' + d.total + ' · 2秒内成交 ' + d.scanned + ' · ' + d.warmed + ' 短窗就绪 · ' + d.activeCount + ' 有效模拟 · 本进程累计确认 '+(d.paperAudit?.confirmed??'—')+' · 失效 '+(d.paperAudit?.invalid??'—')+' · 结束 '+(d.paperAudit?.completed??'—')+(d.paperAudit?.last?' · 最近确认 '+d.paperAudit.last.symbol+' '+new Date(d.paperAudit.last.at).toLocaleTimeString('zh-CN',{hour12:false}):'')+' · 候选盘口 ' + (((_g = (_f = (_e = (_d = d.transport) === null || _d === void 0 ? void 0 : _d.diagnostics) === null || _e === void 0 ? void 0 : _e.channels) === null || _f === void 0 ? void 0 : _f.public) === null || _g === void 0 ? void 0 : _g.state) || '—') + ' · 校时后成交延迟 P95 ' + fmt(lag === null || lag === void 0 ? void 0 : lag.p95, 0) + 'ms · 交易所发布P95 '+fmt(d.transport?.publishLagP95,0)+'ms · 连接组 '+(d.transport?.diagnostics?.openGroups??'—')+'/'+(d.transport?.diagnostics?.totalGroups??'—')+' · 成交补查 '+(d.transport?.diagnostics?.repairPending??0)+' / 已补齐 '+(d.transport?.diagnostics?.repairOK??0)+' / 失败 '+(d.transport?.diagnostics?.repairFailed??0)+' · 成交流断线 '+(d.transport?.diagnostics?.reconnectCount??'—')+' · 重叠切换 '+(d.transport?.diagnostics?.handoffCount??'—')+' · 切换失败 '+(d.transport?.diagnostics?.shadowFailures??'—')+' · 最近断线 '+(d.transport?.diagnostics?.lastDisconnect||'无')+' · 事件循环延迟 '+fmt(d.transport?.diagnostics?.loopDelayMs,0)+'ms · 计算 ' + fmt((_h = d.transport) === null || _h === void 0 ? void 0 : _h.processingMs, 0) + 'ms' + (d.venues.some(v => v.error) ? ' · 目录异常 '+d.venues.filter(v=>v.error).map(v=>String(v.error).slice(0,80)).join('；') : ''); if(d.paperAudit?.stages){health+=' · 主要未确认原因 '+Object.entries(d.paperAudit.stages).filter(([k])=>k!=='有效模拟').sort((a,b)=>b[1]-a[1]).slice(0,4).map(([k,v])=>k+' '+v+'只').join(' / ');} transport = t; error = ''; fallbackNotice=d.fallback?.error?'备用REST报价失败（不代表成交流断线）：'+d.fallback.error:''; notify(); queue(); }
     const visible = () => !document.hidden && document.body.dataset.proView === 'market';
     function close(){if(request)request.abort();}
     function wantedSymbols(){
+        const tracked=[...edgeRecords.values()].sort((a,b)=>Number(b.state==='live')-Number(a.state==='live')||b.seen-a.seen).slice(0,12).map(r=>r.row.symbol);
+        if(marketView==='realtime')return tracked;
         const rows=[...root.querySelectorAll('.market-row[data-row]')],h=window.innerHeight||800;
         const visible=rows.filter(r=>{const b=r.getBoundingClientRect();return b.bottom>=-h&&b.top<=h*2;});
         const cardSymbols=(visible.length?visible:rows.slice(0,24)).map(r=>r.dataset.row);
-        const tracked=[...edgeRecords.values()].sort((a,b)=>Number(b.state==='live')-Number(a.state==='live')||b.seen-a.seen).slice(0,12).map(r=>r.row.symbol);
-        return marketView==='realtime'?tracked:[...new Set([...cardSymbols.slice(0,36),...tracked,...cardSymbols])].slice(0,48);
+        return [...new Set([...cardSymbols.slice(0,36),...tracked,...cardSymbols])].slice(0,48);
     }
     async function poll(){
         if(busy||!visible()||performance.now()<nextPoll)return;
         busy=true;const started=performance.now();nextPoll=started+900;
-        const c=new AbortController();request=c;let timedOut=false;const timer=setTimeout(()=>{timedOut=true;c.abort();},12000);
+        const c=new AbortController();request=c;let timedOut=false;const timer=setTimeout(()=>{timedOut=true;c.abort();},4000);
         try{
-            const url='/api/pro2/extreme-signals?view=page&symbols='+encodeURIComponent(wantedSymbols().join(','));
+            const url='/api/pro2/extreme-signals?view=page&mode='+(marketView==='realtime'?'realtime':'market')+'&symbols='+encodeURIComponent(wantedSymbols().join(','));
             const r=await fetch(url,{cache:'no-store',signal:c.signal,credentials:'same-origin'});
             if(r.status===401){window.location.replace('/login');return;}
             if(!r.ok)throw Error('HTTP '+r.status);
             const d=await r.json(),elapsed=performance.now()-started;if(!visible())return;
             accept(d,'轻量行情 · 页面往返 '+Math.round(elapsed)+'ms',elapsed);
-            failures=0;if(elapsed>=2000){error='页面响应 '+Math.round(elapsed)+'ms · 已接收历史快照，等待新鲜行情';nextPoll=performance.now()+250;}
-        }catch(e){if(visible()){failures++;nextPoll=performance.now()+Math.min(3000,300*2**Math.min(failures,4));error=timedOut?'页面请求超时（12秒）· 自动重试':'页面请求失败 · '+String(e.message||e).slice(0,80);}}
+            failures=0;if(snapshotAge(d,elapsed)>=2000){error='页面响应 '+Math.round(elapsed)+'ms · 快照非实时，等待新鲜行情';nextPoll=Math.max(started+900,performance.now()+250);}
+        }catch(e){if(visible()){failures++;nextPoll=performance.now()+Math.min(1500,300*2**Math.min(failures,3));error=timedOut?'页面请求超时（4秒）· 自动重试':'页面请求失败 · '+String(e.message||e).slice(0,80);}}
         finally{busy=false;request=null;clearTimeout(timer);queue();}
     }
     let previousUsable=false,lastStalePaint=0;
     function tick(){if(!visible()){close();if(last){last=0;snapshotRtt=Infinity;previousUsable=false;notify();queue();}return;}void poll();const ok=usable();if(ok!==previousUsable){previousUsable=ok;notify();queue();}else if(!ok&&performance.now()-lastStalePaint>=1000){lastStalePaint=performance.now();queue();}}
     setInterval(tick,250);
-    document.addEventListener('visibilitychange',tick);
+    document.addEventListener('visibilitychange',()=>{if(visible()){nextPoll=0;}tick();});
+    window.addEventListener('online',()=>{nextPoll=0;tick();});
     window.addEventListener('pagehide',close);
     window.addEventListener('scroll',()=>{if(visible()){void poll();queue();}},{passive:true,capture:true});
     tick();
