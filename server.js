@@ -1919,6 +1919,7 @@ function fullMarketSnapshot(core,now=Date.now(),compact=false){
   return {...core,symbols:compact?[...rows.values()]:[...rows.values(),...standby.values()],priorityMode:true,compact,catalog:{count:rows.size+standby.size,researchCount:core.counts.eligible,venues:catalogVenues.map(v=>({label:v.label,count:publicCatalog.get(v.key)?.rows?.length||0,at:publicCatalog.get(v.key)?.at||0,error:!!publicCatalog.get(v.key)?.error}))}};
 }
 
+let lastPageHealthLog=0;
 const server=http.createServer((req,res)=>{
   let url;try{url=new URL(req.url,'http://localhost')}catch{return reply(res,400,{error:'无效请求'})}
   if(!accessGate(req,res,url))return;
@@ -1940,8 +1941,11 @@ const server=http.createServer((req,res)=>{
   if(url.pathname==='/api/pro2/extreme-signals'){
     const stream=require('./extreme-page-stream');
     if(String(req.headers.accept||'').includes('text/event-stream'))return stream.serve(req,res,()=>extremeScanner.snapshot(),()=>!!currentUser(req));
-    const snap=extremeScanner.snapshot();
-    return reply(res,200,url.searchParams.get('view')==='page'?stream.pageSnapshot(snap,url.searchParams):snap);
+    const started=Date.now(),snap=extremeScanner.snapshot();
+    if(url.searchParams.get('view')!=='page')return reply(res,200,snap);
+    const page=stream.pageSnapshot(snap,url.searchParams),body=JSON.stringify(page),built=Date.now();
+    if(built-lastPageHealthLog>=30000){lastPageHealthLog=built;let done=false;const report=state=>{if(done)return;done=true;log('FLOWALL PAGE_HEALTH '+JSON.stringify({state,buildMs:built-started,writeMs:Date.now()-built,snapshotAgeMs:Math.max(0,built-snap.serverAt),bytes:Buffer.byteLength(body),total:snap.total,scanned:snap.scanned,connected:snap.connectedCount,edges:page.edgeInfo.count,displayed:page.edgeInfo.displayed,timeReady:snap.timeSync?.ready,invalidReasons:snap.edgeAudit?.invalidReasons,restError:snap.fallback?.error||'',loopMs:snap.transport?.diagnostics?.loopDelayMs,p95:snap.transport?.eventLag?.p95}));};res.once('finish',()=>report('finished'));res.once('close',()=>report('closed'));}
+    return reply(res,200,body);
   }
   if(url.pathname==='/api/pro2/snapshot')return reply(res,200,fullMarketSnapshot(pro2.snapshot(pro2Trades),Date.now(),url.searchParams.get('priority')==='1'));
   if(url.pathname==='/api/pro2/quotes')return reply(res,200,{serverAt:Date.now(),rows:publicQuoteRows()});
