@@ -87,17 +87,18 @@ function edgeQuality(s,end,a,b,c,flow,d,bookImb,spread){
 // Frozen samples; compare legacy strong and new >=70 on identical observation rules.
 function newEdgeAudit(clock=Date.now){
     const make=()=>({started:0,settled:0,invalid:0,correct:0,flat:0,costPositive:0,scenarioCount:0,target:0,stop:0,ambiguous:0,timeout:0});
-    const groups={all:make(),oldStrong:make(),newHigh:make()},startedAt=clock();
-    function finish(p,result){
+    const groups={all:make(),oldStrong:make(),newHigh:make()},startedAt=clock(),invalidReasons=Object.create(null);
+    function finish(p,result,reason='未知原因'){
+        if(!result)invalidReasons[reason]=(invalidReasons[reason]||0)+1;
         for(const key of p.groups){const g=groups[key];if(!result){g.invalid++;continue;}g.settled++;g.correct+=Number(result.ret>0);g.flat+=Number(result.ret===0);g.costPositive+=Number(result.ret>p.cost);if(result.hit){g.scenarioCount++;g[result.hit]++;}}
     }
     function observe(s,edge,now,end,continuous,fresh){
         let p=s.edgeAuditPending;
         if(p){
-            if(!continuous||s.gaps!==p.gaps||s.first!==p.first||now<p.at||now>p.until+3000){finish(p,null);s.edgeAuditPending=null;}
+            if(!continuous||s.gaps!==p.gaps||s.first!==p.first||now<p.at||now>p.until+3000){const reason=s.gaps!==p.gaps||s.first!==p.first?'成交断档':s.repair?'成交补查':!s.tradeOnline?'成交流断开':s.resumePending?'等待连续成交':!continuous?'校时或传输延迟':now<p.at?'时间倒退':'观察结算超时';finish(p,null,reason);s.edgeAuditPending=null;}
             else if(end>=p.until){
                 const w=sum(s,p.start,p.until),tail=sum(s,p.until-2000,p.until);
-                if(!w.n||!tail.n||!w.last||!fresh)finish(p,null);
+                if(!w.n||!tail.n||!w.last||!fresh)finish(p,null,!w.n||!w.last?'窗口无有效成交':!tail.n?'结束前2秒无成交':'结束行情过期');
                 else{
                     let hit=p.scenario?'timeout':null;
                     if(p.scenario){for(let t=p.start;t<p.until;t+=1000){const x=s.bins.get(t);if(!x)continue;const hi=x[5]??x[4],lo=x[6]??x[4];const tp=p.d===1?hi>=p.scenario.target:lo<=p.scenario.target,sl=p.d===1?lo<=p.scenario.stop:hi>=p.scenario.stop;if(tp||sl){hit=tp&&sl?'ambiguous':tp?'target':'stop';break;}}}
@@ -112,8 +113,8 @@ function newEdgeAudit(clock=Date.now){
             s.edgeAuditNext=start+60000;for(const k of keys)groups[k].started++;
         }
     }
-    function abandon(s){if(s.edgeAuditPending){finish(s.edgeAuditPending,null);s.edgeAuditPending=null;}}
-    return {observe,abandon,snapshot:()=>({model:'EDGE-Q1',startedAt,groups:Object.fromEntries(Object.entries(groups).map(([k,v])=>[k,{...v}]))})};
+    function abandon(s){if(s.edgeAuditPending){finish(s.edgeAuditPending,null,'样本重置或合约移除');s.edgeAuditPending=null;}}
+    return {observe,abandon,snapshot:()=>({model:'EDGE-Q1',startedAt,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,v])=>[k,{...v}]))})};
 }
 // Separate observational module: no influence on paper confirmation or ledger.
 function marketEdge(s,now,end,fresh,qfresh){
