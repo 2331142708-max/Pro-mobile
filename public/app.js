@@ -401,7 +401,7 @@
       store.snap=data;store.errors=0;
       if(!data.symbols.some(x=>!x.quoteOnly&&x.symbol===store.symbol)&&data.symbols.some(x=>!x.quoteOnly)){store.symbol=data.symbols.find(x=>!x.quoteOnly&&x.symbol==='BTCUSDT')?.symbol||data.symbols.find(x=>!x.quoteOnly).symbol;store.lastDetail=0}
       renderOverview();renderMarkets();renderAlerts();
-      if(Date.now()-store.lastDetail>4000)void refreshDetail();
+      if(document.body.dataset.proView==='detail'&&Date.now()-store.lastDetail>4000)void refreshDetail();
     }catch(e){store.errors++;$('live').classList.remove('good');$('live').innerHTML='<i></i>数据待连接';
       $('notice').classList.add('warning');$('noticeText').textContent='1小时行情接口请求失败（'+esc(e.message)+'）。将自动重试；无法确认数据时不生成信号。';
     }finally{store.fetching=false}}
@@ -817,5 +817,5 @@
       }
     }catch{if(store.snap?.priorityMode){for(const m of store.snap.symbols)if(m.priority)m.stale=true;$('live').classList.remove('good');$('live').innerHTML='<i></i>重点行情待更新';for(const el of $('markets').querySelectorAll('[data-row]')){if(!['BTCUSDT','EVAAUSDT'].includes(el.dataset.row))continue;const c=el.querySelector('.market-change');if(c){c.textContent='报价待更新';c.classList.remove('positive','negative');}}}}finally{quoteListBusy=false}
   }
-  void refresh();setInterval(()=>{if(!window.__v9UResearch?.catalog()||document.body.dataset.proView!=='market')void refresh();},3000);setInterval(()=>{if(window.__v9UResearch?.catalog()&&document.body.dataset.proView==='market')void refresh();},15000);setInterval(refreshMarketQuotes,1000);setInterval(()=>{if(store.snap&&Date.now()-store.lastDetail>=4700)void refreshDetail()},5000);
+  void refresh();setInterval(()=>{if(document.hidden)return;if(!window.__v9UResearch?.catalog()||document.body.dataset.proView==='detail')void refresh();},3000);setInterval(refreshMarketQuotes,1000);setInterval(()=>{if(!document.hidden&&document.body.dataset.proView==='detail'&&store.snap&&Date.now()-store.lastDetail>=4700)void refreshDetail()},5000);
 })();

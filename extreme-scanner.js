@@ -1,6 +1,6 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-12';
+const MODEL = 'V9-FLOW-U-13';
 // Independently track each symbol's persistent event delay.
 function noteFeedLag(g,symbol,local,lag,limit){
     if(!g.lagBySymbol)g.lagBySymbol=new Map();
@@ -154,12 +154,12 @@ function dailySignalLedger({clock=Date.now,load=()=>null,save=()=>{},log=()=>{}}
         rotate();
         return {day,startedAt,error,rows:[...rows.values()]};
     }
-    function record(symbol,at,direction){
+    function record(symbol,at,direction,plan){
         rotate();
         if(!Number.isFinite(at)||date(at)!==day)return;
         const old=rows.get(symbol);
         if(old&&at<=old.lastAt)return;
-        rows.set(symbol,{...old,symbol,count:(old?.count||0)+1,up:(old?.up||0)+(direction==='up'?1:0),down:(old?.down||0)+(direction==='down'?1:0),lastAt:at,lastDirection:direction});
+        rows.set(symbol,{...old,symbol,count:(old?.count||0)+1,up:(old?.up||0)+(direction==='up'?1:0),down:(old?.down||0)+(direction==='down'?1:0),lastAt:at,lastDirection:direction,lastPlan:plan&&[plan.entry,plan.target,plan.stop,plan.score].every(Number.isFinite)?{at,entry:plan.entry,target:plan.target,stop:plan.stop,score:plan.score,direction}:null,lastEnd:null});
         try{save(snapshot());if(error!=='历史读取失败')error='';}catch(e){error='历史保存失败';log('FLOWALL DAILY_WRITE_ERROR '+String(e.message||e));}
     }
     function recordEnd(event){rotate();const old=rows.get(event.symbol);if(!old||date(event.at)!==day||old.lastAt!==event.at)return;rows.set(event.symbol,{...old,lastEnd:{at:event.end,durationMs:event.durationMs,status:event.status,reason:event.reason},invalidCount:(old.invalidCount||0)+(event.status==='invalid'?1:0)});try{save(snapshot());if(error!=='历史读取失败')error='';}catch(e){error='历史保存失败';log('FLOWALL DAILY_WRITE_ERROR '+String(e.message||e));}}
@@ -621,7 +621,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         if(current&&fresh&&qfresh&&!s.auditActive){
             s.auditActive={at:current.at};s.invalidReason=null;
             confirmedTotal++;
-            daily.record(s.symbol,current.at,current.direction);
+            daily.record(s.symbol,current.at,current.direction,current);
             lastConfirmed={symbol:s.symbol,at:current.at,direction:current.direction,score:current.score};
             log('FLOWALL PAPER_CONFIRMED '+JSON.stringify({model:MODEL,...lastConfirmed}));
         }
@@ -684,4 +684,4 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
 }
-module.exports = { createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag };
+module.exports = { createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger };
