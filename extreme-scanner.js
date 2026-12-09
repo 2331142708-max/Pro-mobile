@@ -1,6 +1,6 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-15';
+const MODEL = 'V9-FLOW-U-16';
 const TRADE_GROUP_SIZE=16;
 const DEDICATED_TRADES=new Set(['BTCUSDT','BTCUSDC','ETHUSDT','ETHUSDC','SOLUSDT','BNBUSDT','ZECUSDT','EVAUSDT']);
 function tradeBatches(members){const dedicated=[],ordinary=[];for(const s of members){(DEDICATED_TRADES.has(s.raw.toUpperCase())?dedicated:ordinary).push(s);}const out=dedicated.map(s=>[s]);for(let i=0;i<ordinary.length;i+=TRADE_GROUP_SIZE)out.push(ordinary.slice(i,i+TRADE_GROUP_SIZE));return out;}
@@ -563,8 +563,10 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     function reconcile(v, rows) {
         const wanted = new Map(rows.map(x => [v.prefix + x.symbol, x]));
         for (const [key, s] of states) {
-            if (s.venue === v.id && !wanted.has(key))
-                edgeAudit.abandon(s);states.delete(key);
+            if (s.venue === v.id && !wanted.has(key)) {
+                edgeAudit.abandon(s);
+                states.delete(key);
+            }
         }
         for (const [key, x] of wanted) {
             if (!states.has(key))
@@ -574,7 +576,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         const assigned=new Set();
         for(const [key,g] of groups){
             if(g.venue!==v)continue;
-            if(g.members.some(s=>!wanted.has(s.symbol))){disconnect(g,false);groups.delete(key);}
+            if(g.members.some(s=>!wanted.has(s.symbol)||states.get(s.symbol)!==s)){disconnect(g,false);groups.delete(key);}
             else for(const s of g.members)assigned.add(s.symbol);
         }
         const members=[...states.values()].filter(s=>s.venue===v.id&&!assigned.has(s.symbol)).sort((a,b)=>a.raw.localeCompare(b.raw));
