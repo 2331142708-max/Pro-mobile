@@ -23,6 +23,9 @@
     const edgeTitle=create('strong','','实时多空优势 · 独立观察'),edgeNote=create('p','','观察不等于确认入场；价格为模拟情景，不是预测。'),edgeList=create('div');
     edgeNote.style.cssText='margin:4px 0;color:#888;font-size:11px';edgeList.style.cssText='height:174px;overflow:auto;overscroll-behavior:contain;white-space:pre-line;font-variant-numeric:tabular-nums';
     edgePanel.append(edgeTitle,edgeNote,edgeList);root.before(edgePanel);
+    style.textContent += '#v9-market-edge{display:none}.market-panel[data-market-filter="realtime"] #v9-market-edge{display:block;height:auto!important;min-height:240px!important;max-height:none!important;overflow:visible!important}.market-panel[data-market-filter="realtime"] #markets,.market-panel[data-market-filter="realtime"] .list-title,.market-panel[data-market-filter="realtime"] #more,.market-panel[data-market-filter="realtime"] .list-foot{display:none!important}#realtimeTab{flex:none;white-space:nowrap}';
+    edgeList.style.height='auto';edgeList.style.minHeight='174px';
+    let marketView='all',edgeQuery='',edgeExchange='all';
 
     let edgeInfo={count:0};
     const edgeRecords=new Map();
@@ -64,15 +67,19 @@
     function drawEdge(ok){
         const now=performance.now(),view=reconcileEdge(edgeRecords,[...data.values()],ok,now,last);
         set(edgeTitle,ok?'实时多空优势 · 实时 '+view.live.length+'只 · 暂停/历史 '+view.history.length+'只':'实时多空优势 · 数据待更新 · 保留 '+view.history.length+'条');
-        const lines=[...view.live,...view.history].map(r=>edgeLine(r,now));
-        set(edgeList,lines.length?lines.join('\n'):ok?'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。':'尚未收到有效观察，等待新鲜行情。');
+        const count=$('realtimeNum');if(count)set(count,ok?String(view.live.length):'—');
+        const matches=r=>edgeExchange!=='coin'&&(!edgeQuery||r.row.symbol.toLowerCase().includes(edgeQuery));
+        const shownLive=view.live.filter(matches),shownHistory=view.history.filter(matches);
+        if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
+        const lines=[...shownLive,...shownHistory].map(r=>edgeLine(r,now));
+        set(edgeList,lines.length?lines.join('\n'):(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。':'尚未收到有效观察，等待新鲜行情。');
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
     function usable() { return !!last && performance.now() - last + snapshotRtt < 2000; }
     function activePaper(x) { var _a; return usable() && (x === null || x === void 0 ? void 0 : x.fresh) && (x === null || x === void 0 ? void 0 : x.bookFresh) && ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active' ? x.paper : null; }
     const dailyCurrent=()=>dailyInfo&&dailyInfo.day===new Date(Date.now()+28800000).toISOString().slice(0,10)?dailyInfo:null;
-    window.__v9UResearch = { dailyInfo:dailyCurrent, daily:s=>dailyCurrent()?dailyRows.get(s)||null:null, catalog: () => data.size ? [...data.values()] : null, paper: s => activePaper(data.get(s)), turnover: s => data.get(s)?.quoteVolume24h??null, turnoverInfo:()=>volumeInfo };
+    window.__v9UResearch = { setView:(view,query,exchange)=>{marketView=view;edgeQuery=query||'';edgeExchange=exchange||'all';queue();}, dailyInfo:dailyCurrent, daily:s=>dailyCurrent()?dailyRows.get(s)||null:null, catalog: () => data.size ? [...data.values()] : null, paper: s => activePaper(data.get(s)), turnover: s => data.get(s)?.quoteVolume24h??null, turnoverInfo:()=>volumeInfo };
     function notify() { const list = [...data.values()], key = list.map(x => x.symbol).sort().join('|') + '#' + list.filter(x => activePaper(x)).map(x => x.symbol + ':' + x.paper.at).sort().join('|')+'#'+volumeInfo.at+'#'+(dailyCurrent()?dailyInfo.day+':'+dailyInfo.rows.map(x=>x.symbol+':'+x.count).join('|')+':'+dailyInfo.error:'no-day'); if (key !== lastOrder) {
         lastOrder = key;
         window.dispatchEvent(new Event('v9-u-research-order'));
@@ -94,7 +101,7 @@
         queued = false;
         const isUsable = usable();
         drawEdge(isUsable);
-        const cards=[...root.querySelectorAll('.market-row[data-row]')];
+        const cards=marketView==='realtime'?[]:[...root.querySelectorAll('.market-row[data-row]')];
         // Attach once, then read layout in a single batch before changing text.
         const newCards=new Set();for(const row of cards){if(!mounted.get(row)?.box.isConnected){attach(row);newCards.add(row);}}
         const viewport=window.innerHeight||800;
@@ -176,7 +183,7 @@
         const visible=rows.filter(r=>{const b=r.getBoundingClientRect();return b.bottom>=-h&&b.top<=h*2;});
         const cardSymbols=(visible.length?visible:rows.slice(0,24)).map(r=>r.dataset.row);
         const tracked=[...edgeRecords.values()].sort((a,b)=>Number(b.state==='live')-Number(a.state==='live')||b.seen-a.seen).slice(0,12).map(r=>r.row.symbol);
-        return [...new Set([...cardSymbols.slice(0,36),...tracked,...cardSymbols])].slice(0,48);
+        return marketView==='realtime'?tracked:[...new Set([...cardSymbols.slice(0,36),...tracked,...cardSymbols])].slice(0,48);
     }
     async function poll(){
         if(busy||!visible()||performance.now()<nextPoll)return;
