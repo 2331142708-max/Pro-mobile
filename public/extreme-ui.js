@@ -24,7 +24,9 @@
     edgeNote.style.cssText='margin:4px 0;color:#888;font-size:11px';edgeList.style.cssText='height:174px;overflow:auto;overscroll-behavior:contain;white-space:pre-line;font-variant-numeric:tabular-nums';
     edgePanel.append(edgeTitle,edgeNote,edgeList);root.before(edgePanel);
     style.textContent += '#v9-market-edge{display:none}.market-panel[data-market-filter="realtime"] #v9-market-edge{display:block;height:auto!important;min-height:240px!important;max-height:none!important;overflow:visible!important}.market-panel[data-market-filter="realtime"] #markets,.market-panel[data-market-filter="realtime"] .list-title,.market-panel[data-market-filter="realtime"] #more,.market-panel[data-market-filter="realtime"] .list-foot{display:none!important}#realtimeTab{flex:none;white-space:nowrap}';
-    edgeList.style.height='auto';edgeList.style.minHeight='174px';
+    edgeList.id='v9-edge-cards';edgeList.style.cssText='min-height:174px;font-variant-numeric:tabular-nums';
+    style.textContent += `#v9-market-edge{padding:8px 0!important}#v9-market-edge>strong,#v9-market-edge>p{display:block;margin:4px 12px}#v9-edge-cards .market-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(90px,auto);grid-template-rows:auto auto;gap:8px;padding:12px;border-left:4px solid transparent;border-bottom:1px solid #8883;transition:none!important;align-items:start;overflow-anchor:auto}#v9-edge-cards .market-row.edge-up{background:rgba(22,163,74,.07);border-left-color:#16a34a}#v9-edge-cards .market-row.edge-down{background:rgba(220,38,38,.07);border-left-color:#dc2626}#v9-edge-cards .market-row.edge-old{background:transparent;border-left-color:#999}#v9-edge-cards .market-row.pinned{box-shadow:inset 0 0 0 1px #3275c955}#v9-edge-cards .market-name-line{display:flex;align-items:center;flex-wrap:nowrap;gap:5px;min-width:0}#v9-edge-cards .sym{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#v9-edge-cards .mini-btn{flex:none}#v9-edge-cards .market-side{min-width:0;text-align:right}#v9-edge-cards .market-price{font-size:17px;font-weight:700;overflow-wrap:anywhere}#v9-edge-cards .edge-time{font-size:11px;color:#888}#v9-edge-cards .edge-body{grid-column:1/-1;min-width:0;border-top:1px solid #8883;padding-top:6px;display:grid;gap:5px;font-size:12px;line-height:1.45}#v9-edge-cards .edge-headline{font-weight:700;min-height:1.45em}#v9-edge-cards .edge-prices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}#v9-edge-cards .edge-cell{background:#8881;border:1px solid #8882;border-radius:5px;padding:5px 6px;min-width:0}#v9-edge-cards .edge-cell small{display:block;color:#888;font-size:11px}#v9-edge-cards .edge-cell b{display:block;font-size:13px;overflow-wrap:anywhere}#v9-edge-cards .edge-flow{display:grid;gap:3px}#v9-edge-cards .edge-flow-label{display:flex;justify-content:space-between;gap:4px;font-size:11px;flex-wrap:wrap}#v9-edge-cards .edge-track{display:flex;overflow:hidden;height:4px;border-radius:3px;background:#8883}#v9-edge-cards .edge-track i:first-child{background:#16a34a}#v9-edge-cards .edge-track i:last-child{background:#dc2626}#v9-edge-cards .edge-foot{min-height:2.9em;color:#888;overflow-wrap:anywhere}#v9-edge-cards .edge-old .edge-track{opacity:.45}#v9-edge-cards .edge-empty{padding:16px 12px;color:#888}`;
+
     let marketView='all',edgeQuery='',edgeExchange='all';
 
     let edgeInfo={count:0};
@@ -56,14 +58,45 @@
         for(const r of history.slice(EDGE_HISTORY_LIMIT-live.length))records.delete(r.row.symbol);
         return {live,history:history.slice(0,EDGE_HISTORY_LIMIT-live.length)};
     }
-    function edgeLine(r,now){
-        const x=r.row,e=x.edge,sc=e.scenario,live=r.state==='live';
+    const edgeCards=new Map(),edgeEmpty=create('div','edge-empty');
+    function makeEdgeCard(symbol){
+        const card=create('article','market-row');card.dataset.edgeSymbol=symbol;card.tabIndex=0;card.setAttribute('role','button');card.setAttribute('aria-label','查看'+symbol+'分析');
+        const main=create('div','market-row-main'),name=create('div','market-name-line'),sym=create('strong','sym',symbol),fav=create('button','mini-btn star'),pin=create('button','mini-btn');
+        fav.type=pin.type='button';fav.dataset.edgeAction='favorite';pin.dataset.edgeAction='pin';name.append(sym,fav,pin);main.append(name,create('div','venue','币安U本位'));
+        const side=create('div','market-side'),quote=create('div','market-price'),time=create('div','edge-time');side.append(quote,time);
+        const body=create('div','edge-body'),headline=create('div','edge-headline'),prices=create('div','edge-prices'),fields=[];
+        for(const label of ['观察价','模拟目标','模拟止损']){const cell=create('div','edge-cell'),key=create('small','',label),val=create('b');cell.append(key,val);prices.append(cell);fields.push({key,val});}
+        const flow=create('div','edge-flow'),bars=[];
+        for(const seconds of [10,30]){const label=create('div','edge-flow-label'),period=create('span','',seconds+'秒主动资金'),buy=create('span'),sell=create('span'),track=create('div','edge-track'),b=create('i'),s=create('i');buy.style.color='#16a34a';sell.style.color='#dc2626';label.append(period,buy,sell);track.append(b,s);flow.append(label,track);bars.push({buy,sell,b,s});}
+        const basis=create('div'),foot=create('div','edge-foot');body.append(headline,prices,flow,basis,foot);card.append(main,side,body);
+        return {card,fav,pin,quote,time,headline,fields,bars,basis,foot};
+    }
+    function paintEdgeCard(f,r,now){
+        const x=r.row,e=x.edge,sc=e.scenario,live=r.state==='live',up=e.direction==='up';
         const status=live?'实时观察':r.state==='paused'?'暂停 · 非当前信号':r.state==='invalid'?'已结束/失效 · 非当前信号':'历史 · 非当前信号';
         const reversed=live&&r.previousDirection&&now<r.reversalUntil?' · 原'+(r.previousDirection==='up'?'多向':'空向')+'已失效':'';
-        return x.symbol+' · '+status+' · '+(e.direction==='up'?'偏多':'偏空')+' · 优势'+e.strength+' · '+new Date(e.at).toLocaleTimeString('zh-CN',{hour12:false})+reversed+'\n'+
-            '依据：10秒主动买 '+fmt(e.buy10*100,1)+'% / 30秒 '+fmt(e.buy30*100,1)+'% · 30秒价格 '+fmt(e.ret30*100,3)+'% · 净主动资金 '+(e.net30>=0?'+':'−')+amount(Math.abs(e.net30))+' '+(x.quoteUnit||'')+'\n'+
-            (live?'观察价 ':'上次观察价 ')+price(e.price)+(sc?' · '+(live?'模拟目标 ':'历史目标 ')+price(sc.target)+' / '+(live?'模拟止损 ':'历史止损 ')+price(sc.stop)+(live?' · 60秒观察'+(sc.bookChecked?'':' · 未复核盘口'):' · 不可作为当前价格计划'):' · 暂无价格情景')+(live?'':' · '+r.reason)+'\n';
+        f.card.classList.toggle('edge-up',live&&up);f.card.classList.toggle('edge-down',live&&!up);f.card.classList.toggle('edge-old',!live);
+        const actions=window.__v9CardActions,star=!!actions?.favorite(x.symbol),pinned=!!actions?.pinned(x.symbol);
+        f.card.classList.toggle('pinned',pinned);f.fav.classList.toggle('active',star);f.pin.classList.toggle('active',pinned);set(f.fav,star?'★':'☆');set(f.pin,pinned?'◆':'◇');
+        f.fav.setAttribute('aria-label',star?'取消自选':'加入自选');f.pin.setAttribute('aria-label',pinned?'取消置顶':'蓝色置顶');
+        set(f.quote,price(e.price));set(f.time,(live?'观察时间 ':'历史时间 ')+new Date(e.at).toLocaleTimeString('zh-CN',{hour12:false}));
+        set(f.headline,status+' · '+(up?'偏多':'偏空')+' · 优势'+e.strength);f.headline.style.color=live?(up?'#16a34a':'#dc2626'):'#888';
+        const labels=live?['观察价','模拟目标','模拟止损']:['上次观察价','历史目标','历史止损'];
+        [e.price,sc?.target,sc?.stop].forEach((v,i)=>{set(f.fields[i].key,labels[i]);set(f.fields[i].val,price(v));});
+        [e.buy10,e.buy30].forEach((v,i)=>{const b=f.bars[i],ok=Number.isFinite(v)&&v>=0&&v<=1;set(b.buy,ok?'买 '+fmt(v*100,1)+'%':'买 —');set(b.sell,ok?'卖 '+fmt((1-v)*100,1)+'%':'卖 —');b.b.style.width=ok?v*100+'%':'0%';b.s.style.width=ok?(1-v)*100+'%':'0%';});
+        set(f.basis,'30秒价格 '+fmt(e.ret30*100,3)+'% · 净主动资金 '+(Number.isFinite(e.net30)?(e.net30>=0?'+':'−')+amount(Math.abs(e.net30)):'—')+' '+(x.quoteUnit||''));
+        set(f.foot,live?(sc?'60秒观察'+(sc.bookChecked?' · 已复核盘口':' · 未复核盘口'):'暂无价格情景 · 仅方向观察')+reversed:(r.reason||'历史观察')+' · 不可作为当前价格计划');
     }
+    function renderEdgeCards(rows,now,emptyText){
+        const keep=new Set(rows.map(r=>r.row.symbol));
+        for(const [symbol,f] of edgeCards)if(!keep.has(symbol)){f.card.remove();edgeCards.delete(symbol);}
+        if(!rows.length){set(edgeEmpty,emptyText);if(!edgeEmpty.isConnected)edgeList.append(edgeEmpty);return;}
+        edgeEmpty.remove();
+        let cursor=edgeList.firstElementChild;
+        for(const r of rows){const symbol=r.row.symbol;let f=edgeCards.get(symbol);if(!f){f=makeEdgeCard(symbol);edgeCards.set(symbol,f);}paintEdgeCard(f,r,now);if(f.card!==cursor)edgeList.insertBefore(f.card,cursor);cursor=f.card.nextElementSibling;}
+    }
+    edgeList.addEventListener('click',event=>{const card=event.target.closest('[data-edge-symbol]');if(!card)return;const actions=window.__v9CardActions,symbol=card.dataset.edgeSymbol,action=event.target.closest('[data-edge-action]')?.dataset.edgeAction;if(action==='favorite')actions?.toggleFavorite(symbol);else if(action==='pin')actions?.togglePin(symbol);else actions?.open(symbol);});
+    edgeList.addEventListener('keydown',event=>{if(event.target.closest('button'))return;if(event.key==='Enter'||event.key===' '){const card=event.target.closest('[data-edge-symbol]');if(card){event.preventDefault();card.click();}}});
     function drawEdge(ok){
         const now=performance.now(),view=reconcileEdge(edgeRecords,[...data.values()],ok,now,last);
         set(edgeTitle,ok?'实时多空优势 · 实时 '+view.live.length+'只 · 暂停/历史 '+view.history.length+'只':'实时多空优势 · 数据待更新 · 保留 '+view.history.length+'条');
@@ -71,8 +104,9 @@
         const matches=r=>edgeExchange!=='coin'&&(!edgeQuery||r.row.symbol.toLowerCase().includes(edgeQuery));
         const shownLive=view.live.filter(matches),shownHistory=view.history.filter(matches);
         if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
-        const lines=[...shownLive,...shownHistory].map(r=>edgeLine(r,now));
-        set(edgeList,lines.length?lines.join('\n'):(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。':'尚未收到有效观察，等待新鲜行情。');
+        if(marketView!=='realtime')return;
+        const ordered=shownLive.slice().sort((a,b)=>Number(!!b.row.edge.scenario)-Number(!!a.row.edge.scenario)||Number(b.row.edge.strength==='较强')-Number(a.row.edge.strength==='较强')||b.row.edge.weight-a.row.edge.weight||a.row.symbol.localeCompare(b.row.symbol));
+        renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。':'尚未收到有效观察，等待新鲜行情。');
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
