@@ -1,6 +1,9 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-14';
+const MODEL = 'V9-FLOW-U-15';
+const TRADE_GROUP_SIZE=16;
+const DEDICATED_TRADES=new Set(['BTCUSDT','BTCUSDC','ETHUSDT','ETHUSDC','SOLUSDT','BNBUSDT','ZECUSDT','EVAUSDT']);
+function tradeBatches(members){const dedicated=[],ordinary=[];for(const s of members){(DEDICATED_TRADES.has(s.raw.toUpperCase())?dedicated:ordinary).push(s);}const out=dedicated.map(s=>[s]);for(let i=0;i<ordinary.length;i+=TRADE_GROUP_SIZE)out.push(ordinary.slice(i,i+TRADE_GROUP_SIZE));return out;}
 // A lagged packet is not proof of a broken TCP stream. Reconnect only on actual socket failure, prolonged stream silence, or scheduled renewal.
 function feedLagReport(states,local,limit){
   const samples=[...states].filter(s=>s.lagSeenLocal!==null&&local-s.lagSeenLocal<=5000&&Number.isFinite(s.observedLag));
@@ -410,7 +413,8 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     function connect(g, now, replacement=false, reason='') { try {
         const route = g.venue.id === 'coin' ? '' : g.kind === 'trade' ? '/market' : '/public';
         const suffix = g.kind === 'trade' ? '@aggTrade' : '@bookTicker';
-        const w = makeSocket(g.venue.base + route + '/stream?streams=' + g.members.map(s => encodeURIComponent(s.raw.toLowerCase()) + suffix).join('/'));
+        const streams=g.members.map(s=>encodeURIComponent(s.raw.toLowerCase())+suffix);
+        const w=makeSocket(g.venue.base+route+(streams.length===1?'/ws/'+streams[0]:'/stream?streams='+streams.join('/')));
         if(replacement){g.shadow=w;g.shadowAt=now;g.shadowReason=reason;shadowOwner=g;}
         else{g.ws=w;g.at=now;g.open=false;g.openedAt=0;}
         w.addEventListener('open', () => { if(!active)return;if(g.shadow===w)return;if(g.ws!==w)return; g.at = clock();g.open=true;g.openedAt=g.at; if (g.kind === 'trade')
@@ -445,7 +449,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             if (g.kind==='trade') {
                  if(!validFill(p,corrected)||(s.id!==null&&+p.a<=s.id))return;
                  s.observedLag=age;s.tradePublishLag=event-(+p.T);s.lagSeenLocal=t;
-                 // Keep the connected stream: one delayed symbol must not interrupt the other 31.
+                 // Keep the connected stream: one delayed symbol must not interrupt the other members.
                  // Freshness gates below still reject delayed packets for signal confirmation.
              }
             if (Math.abs(age)>freshness() || (g.kind==='trade' && (corrected-(+p.T)>freshness() || +p.T>corrected+freshness()))) {
@@ -490,9 +494,9 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         }
         const members=[...states.values()].filter(s=>s.venue===v.id&&!assigned.has(s.symbol)).sort((a,b)=>a.raw.localeCompare(b.raw));
         let stagger=0;
-        for(let i=0;i<members.length;i+=32){
-            const batch=members.slice(i,i+32),key=v.id+':'+batch[0].symbol;
-            groups.set(key,{venue:v,kind:'trade',members:batch,ws:null,next:clock()+stagger++*400,at:0,fail:0,rotationOffset:stagger*20000});
+        for(const batch of tradeBatches(members)){
+            const key=v.id+':'+batch[0].symbol;
+            groups.set(key,{venue:v,kind:'trade',members:batch,ws:null,next:clock()+stagger++*750,at:0,fail:0,rotationOffset:stagger*20000});
         }
     }
     async function catalog() { if (loading || !active)
@@ -613,7 +617,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     if(now>=restNext&&!restBusy&&states.size&&(!markSocket||now-markAt>8000||![...states.values()].some(x=>x.markTime!==null&&exchangeNow(now)-x.markTime<=4000)))void refreshQuotes();
     if(now>=volumeNext&&!volumeBusy&&states.size)void refreshVolumes();
     if (!cache || now - computed >= 500) compute(now);
-     if(clockReady()&&states.size&&now-lastFeedLog>=30000){lastFeedLog=now;const d=feedLagReport(states.values(),now,freshness());log('FLOWALL FEED_HEALTH '+JSON.stringify({model:MODEL,...d,groups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size,loopMs:Math.round(loopDelayMs),loopMaxMs:Math.round(loopMaxMs),computeMs:Math.round(cache?.transport?.processingMs||0),handoffCount,reconnectCount,repairPending:[...states.values()].filter(s=>s.repair).length,active:cache?.activeCount||0,confirmed:confirmedTotal}));}
+     if(clockReady()&&states.size&&now-lastFeedLog>=30000){lastFeedLog=now;const d=feedLagReport(states.values(),now,freshness());log('FLOWALL FEED_HEALTH '+JSON.stringify({model:MODEL,...d,groups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size,maxGroupSize:Math.max(0,...[...groups.values()].map(g=>g.members.length)),dedicatedGroups:[...groups.values()].filter(g=>g.members.length===1).length,loopMs:Math.round(loopDelayMs),loopMaxMs:Math.round(loopMaxMs),computeMs:Math.round(cache?.transport?.processingMs||0),handoffCount,reconnectCount,repairPending:[...states.values()].filter(s=>s.repair).length,active:cache?.activeCount||0,confirmed:confirmedTotal}));}
     }
     let confirmedTotal=0, invalidTotal=0, completedTotal=0, lastConfirmed=null;const endReasons=Object.create(null), recentEnds=[];
     function auditPaper(s,paper,now,fresh,qfresh){
@@ -693,4 +697,4 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
 }
-module.exports = { createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger, feedLagReport };
+module.exports = { createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger, feedLagReport, tradeBatches };
