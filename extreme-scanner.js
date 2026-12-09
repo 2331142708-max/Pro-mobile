@@ -57,6 +57,30 @@ function displayWindows(s,flowEnd,now){
   }
   return windows;
 }
+// Separate observational module: no influence on paper confirmation, ranking or ledger.
+function marketEdge(s,now,end,fresh,qfresh){
+    if(!fresh||!Number.isFinite(s.price)||s.price<=0||s.first===null||s.first>end-30000)return null;
+    const a=sum(s,end-10000,end),b=sum(s,end-30000,end),c=sum(s,end-60000,end);
+    if(a.n<3||b.n<10||!a.total||!b.total||!b.first||!b.last)return null;
+    const px=s.price,flow=.65*b.imb+.35*a.imb,move=b.ret;
+    const direction=Math.abs(flow)>=.12&&Math.sign(flow)===Math.sign(move)?(flow>0?'up':'down'):'neutral';
+    const q=qfresh?s.book:null;
+    const spread=q&&q.bid>0&&q.ask>=q.bid?(q.ask-q.bid)/((q.ask+q.bid)/2):null;
+    const bookImb=q&&q.bq+q.aq>0?(q.bq-q.aq)/(q.bq+q.aq):null;
+    const strong=direction!=='neutral'&&Math.abs(flow)>=.3&&Math.sign(a.imb)===Math.sign(b.imb)&&c.n>=20&&Math.sign(c.imb)===Math.sign(flow);
+    const edge={direction,strength:strong?'较强':direction==='neutral'?'不明确':'一般',at:s.last,price:px,buy10:(a.imb+1)/2,buy30:(b.imb+1)/2,ret30:move,net30:b.buy-b.sell,count30:b.n,bookImb,weight:Math.abs(flow),scenario:null};
+    // Illustrative paper scenario based on observed range, not a prediction or fill estimate.
+    if(direction!=='neutral'&&s.first<=end-60000&&c.n>=20&&Number.isFinite(c.lo)&&Number.isFinite(c.hi)&&c.lo>0&&c.hi>=c.lo){
+        const d=direction==='up'?1:-1;
+        const risk=Math.max(.0015,(c.hi-c.lo)/px*.5,(spread||0)*3);
+        const cost=.0014+(spread||0);
+        if(risk<=.012&&(spread===null||spread<=.001)&&!(bookImb!==null&&d*bookImb<-.18)){
+            const stop=px*(1-d*risk),target=px*(1+d*(1.5*risk+2.5*cost));
+            if(stop>0&&target>0)edge.scenario={stop,target,riskPct:risk*100,hold:60,bookChecked:spread!==null};
+        }
+    }
+    return edge;
+}
 function plan(s, now, fresh, end, preflight = false) {
     if (!fresh) return {state:'waiting',reason:'等待新鲜成交与盘口'};
     if (s.first === null || s.first > end - 180000) return {state:'waiting',reason:'策略样本积累 '+Math.max(0,Math.min(180,Math.floor((end-(s.first===null?end:s.first))/1000)))+'/180秒'};
@@ -680,7 +704,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
              if(paper.state==='paused')observation={state:'paused',direction:paper.direction,reason:paper.reason};
              else if(s.pending&&paper.confirmationCount)observation={state:'review',direction:s.pending.direction,score:s.pending.score,count:s.pending.count,paused:!!paper.confirmationPaused,reason:paper.reason};
              else if(fresh&&!s.paper&&pf&&(pf.state==='book-candidate'||pf.state==='watch-candidate')&&now>=(s.cooldown||0))observation={state:'candidate',direction:pf.direction,score:pf.priority,reason:pf.state==='watch-candidate'?pf.reason:!bookTarget.has(s.symbol)?'等待盘口订阅名额':!qfresh?'等待新鲜盘口':paper.reason||'等待完整策略复核'};
-            symbols.push({ quoteVolume24h:volumes.has(s.symbol)?volumes.get(s.symbol):null, restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, lastObservedPrice:s.price, lastObservedPriceAt:s.last, quoteUnit: s.unit, observation, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流重连中' : s.repair ? '成交缺口补查中 · 暂不生成计划' : s.resumePending ? '等待首笔成交核对连续性' : delayed ? '成交传输延迟 · 历史资金仅观察' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed:!!warmed, lastTradeAgeMs: age, feedLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.observedLag:null,publishLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.tradePublishLag??null:null, tradeFlow: { state: observed ? 'live' : windows.length ? 'historical' : 'waiting', ageMs: flowAt===null?null:Math.max(0,now-flowAt), at:flowAt, windows } });
+            symbols.push({ quoteVolume24h:volumes.has(s.symbol)?volumes.get(s.symbol):null, restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, lastObservedPrice:s.price, lastObservedPriceAt:s.last, quoteUnit: s.unit, edge:marketEdge(s,now,end,fresh,qfresh), observation, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流重连中' : s.repair ? '成交缺口补查中 · 暂不生成计划' : s.resumePending ? '等待首笔成交核对连续性' : delayed ? '成交传输延迟 · 历史资金仅观察' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed:!!warmed, lastTradeAgeMs: age, feedLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.observedLag:null,publishLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.tradePublishLag??null:null, tradeFlow: { state: observed ? 'live' : windows.length ? 'historical' : 'waiting', ageMs: flowAt===null?null:Math.max(0,now-flowAt), at:flowAt, windows } });
         }
         const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, excluded: v.excluded || 0, unknown: v.unknown || 0, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
         const recentLagStates=[...states.values()].filter(s=>s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000);
