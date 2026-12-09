@@ -1,6 +1,6 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-10';
+const MODEL = 'V9-FLOW-U-11';
 const REVIEW_PAUSE=3000, REVIEW_LIMIT=10000, QUIET_LIMIT=4000;
 const BOOK_LIMIT = 24;
 // Only exchange-classified digital assets. Unknown types are not silently treated as crypto.
@@ -238,14 +238,18 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         s.preflight=plan(s,now,fresh,end,true);
         if(ready&&s.tradeOnline&&!s.repair&&!s.resumePending&&age>=-limit&&age<=QUIET_LIMIT&&s.paper&&s.paper.state==='active')candidates.push({s,rank:1000,volume:0});
         else if(s.pending&&ready&&s.tradeOnline&&!s.repair&&!s.resumePending&&now-s.pending.lastAt<=REVIEW_PAUSE&&now-s.pending.at<=REVIEW_LIMIT)candidates.push({s,rank:500,volume:0});
-        else if(s.preflight.state==='book-candidate'){
-            s.bookUntil=localNow+8000;
-            candidates.push({s,rank:s.preflight.priority+(bookTarget.has(s.symbol)?4:0),volume:s.preflight.turnover});
+        else if(s.preflight.state==='book-candidate'||s.preflight.state==='watch-candidate'){
+            s.bookUntil=localNow+15000;
+            // Prewarm BBO for preliminary observations; the final 72-point rule is unchanged.
+            candidates.push({s,rank:(s.preflight.state==='book-candidate'?100:0)+s.preflight.priority+(bookTarget.has(s.symbol)?4:0),volume:s.preflight.turnover});
         }else if(bookTarget.has(s.symbol)&&s.bookUntil>localNow&&ready&&s.tradeOnline&&!s.repair&&!s.resumePending){
             // Hold the existing candidate subscription briefly, subject to the existing capacity limit.
-            candidates.push({s,rank:1,volume:0});
+            candidates.push({s,rank:25,volume:0});
         }
       }
+      // Fill spare slots with liquid pairs to avoid repeatedly closing/reopening an empty candidate stream.
+      const existing=new Set(candidates.map(x=>x.s.symbol));
+      if(ready&&candidates.length<BOOK_LIMIT){for(const s of states.values())if(!existing.has(s.symbol)&&s.tradeOnline&&!s.repair&&!s.resumePending&&(volumes.get(s.symbol)||0)>0)candidates.push({s,rank:0,volume:volumes.get(s.symbol)});}
       candidates.sort((a,b)=>b.rank-a.rank||b.volume-a.volume||a.s.symbol.localeCompare(b.s.symbol));
       bookTarget=new Set(candidates.slice(0,BOOK_LIMIT).map(x=>x.s.symbol));
       if(bookSocket&&bookTarget.size&&localNow-bookAt>(bookOpened?60000:15000))closeBook();
