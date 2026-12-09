@@ -115,7 +115,8 @@
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
-    function usable() { return !!last && performance.now() - last + snapshotRtt < 2000; }
+    let foregroundReady=false,wasVisible=false,visibilityEpoch=0;
+    function usable() { return foregroundReady && visible() && !!last && performance.now() - last + snapshotRtt < 2000; }
     let fallbackNotice='', lastPacketAt=0;
     function snapshotAge(d,elapsed){const age=Number.isFinite(d.pageBuiltAt)?Math.max(0,d.pageBuiltAt-d.serverAt):Infinity;return elapsed+age;}
     function activePaper(x) { var _a; return usable() && (x === null || x === void 0 ? void 0 : x.fresh) && (x === null || x === void 0 ? void 0 : x.bookFresh) && ((_a = x.paper) === null || _a === void 0 ? void 0 : _a.state) === 'active' ? x.paper : null; }
@@ -207,7 +208,7 @@
         set(monitorTitle,isUsable?'一级候选 '+(auditInfo.candidates??0)+' · 二级复核 '+(auditInfo.reviewing??0)+' · 三级确认 '+(auditInfo.activeCount??0)+' · 暂停 '+(auditInfo.paused??0):'信号观察 · 数据待更新');
         const lines=isUsable?[...observations.slice(0,24).map(x=>x.symbol+' '+observationText(x.observation)+' · '+x.observation.reason),...recentLines]:['数据待更新 · 所有观察暂不可用'];set(monitorList,lines.length?lines.join('\n'):'暂无候选，等待真实条件满足');
         set(monitorEnds,(auditInfo.recentEnds||[]).slice(0,10).map(x=>x.symbol+' · '+(x.status==='invalid'?'失效':'结束')+' · '+Math.round(x.durationMs/1000)+'秒 · '+x.reason).join('\n')||'本进程暂无结束记录');monitorEnds.style.whiteSpace='pre-line';
-        set(status, (isUsable ? health + ' · ' + transport : '页面快照待更新 · 已隐藏过期信号' + (last ? ' · 上次快照 '+Math.floor((performance.now()-last)/1000)+'秒前' : ' · 尚未收到快照')) + (error ? ' · '+error : '') + (fallbackNotice?' · '+fallbackNotice:'') + (!isUsable&&last?' · 上次后台诊断（历史）：'+health:'') + ' · 模拟研究');
+        set(status, (isUsable ? health + ' · ' + transport : '页面快照待更新 · 已隐藏过期信号' + (last ? ' · 上次快照 '+Math.floor((performance.now()-last)/1000)+'秒前' : ' · 尚未收到快照') + (busy?' · 正在请求':!foregroundReady&&last?' · 恢复后待重新确认':'')) + (error ? ' · '+error : '') + (fallbackNotice?' · '+fallbackNotice:'') + (!isUsable&&last?' · 上次后台诊断（历史）：'+health:'') + ' · 模拟研究');
     }
     function queue() { if (!queued) {
         queued = true;
@@ -215,7 +216,7 @@
     } }
     new MutationObserver(queue).observe(root, { childList: true });
     function accept(d, t, elapsed) { var _a, _b, _c, _d, _e, _f, _g, _h; if (!d || !Array.isArray(d.venues) || !Number.isFinite(d.serverAt))
-        throw Error('invalid'); if(d.serverAt<serverAt)return;lastPacketAt=performance.now();if(d.serverAt!==serverAt||!last){serverAt=d.serverAt;last=lastPacketAt;snapshotRtt=snapshotAge(d,elapsed);const updated=$('updated');if(updated)set(updated,new Date(serverAt).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}));}
+        throw Error('invalid'); if(d.serverAt<serverAt)return;lastPacketAt=performance.now();if(d.serverAt!==serverAt||!last||!foregroundReady){serverAt=d.serverAt;last=lastPacketAt;snapshotRtt=snapshotAge(d,elapsed);foregroundReady=true;const updated=$('updated');if(updated)set(updated,new Date(serverAt).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}));}
         const map=new Map();for(const v of d.venues){for(const pair of v.catalogSymbols||[])map.set(pair[0],{symbol:pair[0],quoteUnit:pair[1],quoteVolume24h:pair[2]??null,detail:false});for(const x of v.symbols||[])map.set(x.symbol,{...x,detail:true});}data=map; edgeInfo=d.edgeInfo||{count:0}; edgeAuditInfo=d.edgeAudit||null; auditInfo={...d.paperAudit,activeCount:d.activeCount}; dailyInfo=d.dailySignals&&Array.isArray(d.dailySignals.rows)?d.dailySignals:null;dailyRows=new Map((dailyInfo?.rows||[]).map(x=>[x.symbol,x])); volumeInfo=d.volume24h||{at:0,count:0,error:''}; const lag = (_a = d.transport) === null || _a === void 0 ? void 0 : _a.eventLag; health = (d.timeSync ? (d.timeSync.ready ? '校时偏差 '+d.timeSync.offsetMs+'ms · 往返 '+d.timeSync.rttMs+'ms · ' : '校时未就绪 '+(d.timeSync.error||'')+' · ') : '') + '加密U本位 ' + d.total + ' 合约 · 排除非加密/未分类 '+d.venues.reduce((n,v)=>n+(v.excluded||0),0)+' · 成交已连接 ' + ((_b = d.connectedCount) !== null && _b !== void 0 ? _b : 0) + '/' + d.total + ' · 报价 ' + ((_c = d.quoteCount) !== null && _c !== void 0 ? _c : 0) + '/' + d.total + ' · 2秒内成交 ' + d.scanned + ' · ' + d.warmed + ' 短窗就绪 · ' + d.activeCount + ' 有效模拟 · 本进程累计确认 '+(d.paperAudit?.confirmed??'—')+' · 失效 '+(d.paperAudit?.invalid??'—')+' · 结束 '+(d.paperAudit?.completed??'—')+(d.paperAudit?.last?' · 最近确认 '+d.paperAudit.last.symbol+' '+new Date(d.paperAudit.last.at).toLocaleTimeString('zh-CN',{hour12:false}):'')+' · 候选盘口 ' + (((_g = (_f = (_e = (_d = d.transport) === null || _d === void 0 ? void 0 : _d.diagnostics) === null || _e === void 0 ? void 0 : _e.channels) === null || _f === void 0 ? void 0 : _f.public) === null || _g === void 0 ? void 0 : _g.state) || '—') + ' · 校时后成交延迟 P95 ' + fmt(lag === null || lag === void 0 ? void 0 : lag.p95, 0) + 'ms · 交易所发布P95 '+fmt(d.transport?.publishLagP95,0)+'ms · 连接组 '+(d.transport?.diagnostics?.openGroups??'—')+'/'+(d.transport?.diagnostics?.totalGroups??'—')+' · 成交补查 '+(d.transport?.diagnostics?.repairPending??0)+' / 已补齐 '+(d.transport?.diagnostics?.repairOK??0)+' / 失败 '+(d.transport?.diagnostics?.repairFailed??0)+' · 成交流断线 '+(d.transport?.diagnostics?.reconnectCount??'—')+' · 重叠切换 '+(d.transport?.diagnostics?.handoffCount??'—')+' · 切换失败 '+(d.transport?.diagnostics?.shadowFailures??'—')+' · 最近断线 '+(d.transport?.diagnostics?.lastDisconnect||'无')+' · 事件循环延迟 '+fmt(d.transport?.diagnostics?.loopDelayMs,0)+'ms · 计算 ' + fmt((_h = d.transport) === null || _h === void 0 ? void 0 : _h.processingMs, 0) + 'ms' + (d.venues.some(v => v.error) ? ' · 目录异常 '+d.venues.filter(v=>v.error).map(v=>String(v.error).slice(0,80)).join('；') : ''); if(d.paperAudit?.stages){health+=' · 主要未确认原因 '+Object.entries(d.paperAudit.stages).filter(([k])=>k!=='有效模拟').sort((a,b)=>b[1]-a[1]).slice(0,4).map(([k,v])=>k+' '+v+'只').join(' / ');} transport = t; error = ''; fallbackNotice=d.fallback?.error?'备用REST报价失败（不代表成交流断线）：'+d.fallback.error:''; notify(); queue(); }
     const visible = () => !document.hidden && document.body.dataset.proView === 'market';
     function close(){if(request)request.abort();}
@@ -229,25 +230,26 @@
     }
     async function poll(){
         if(busy||!visible()||performance.now()<nextPoll)return;
-        busy=true;const started=performance.now();nextPoll=started+900;
+        busy=true;const started=performance.now(),epoch=visibilityEpoch;nextPoll=started+900;
         const c=new AbortController();request=c;let timedOut=false;const timer=setTimeout(()=>{timedOut=true;c.abort();},4000);
         try{
             const url='/api/pro2/extreme-signals?view=page&mode='+(marketView==='realtime'?'realtime':'market')+'&symbols='+encodeURIComponent(wantedSymbols().join(','));
             const r=await fetch(url,{cache:'no-store',signal:c.signal,credentials:'same-origin'});
             if(r.status===401){window.location.replace('/login');return;}
             if(!r.ok)throw Error('HTTP '+r.status);
-            const d=await r.json(),elapsed=performance.now()-started;if(!visible())return;
+            const d=await r.json(),elapsed=performance.now()-started;if(!visible()||epoch!==visibilityEpoch)return;
             accept(d,'轻量行情 · 页面往返 '+Math.round(elapsed)+'ms',elapsed);
             failures=0;if(snapshotAge(d,elapsed)>=2000){error='页面响应 '+Math.round(elapsed)+'ms · 快照非实时，等待新鲜行情';nextPoll=Math.max(started+900,performance.now()+250);}
-        }catch(e){if(visible()){failures++;nextPoll=performance.now()+Math.min(1500,300*2**Math.min(failures,3));error=timedOut?'页面请求超时（4秒）· 自动重试':'页面请求失败 · '+String(e.message||e).slice(0,80);}}
+        }catch(e){if(visible()&&epoch===visibilityEpoch){failures++;nextPoll=performance.now()+Math.min(1500,300*2**Math.min(failures,3));error=timedOut?'页面请求超时（4秒）· 自动重试':'页面请求失败 · '+String(e.message||e).slice(0,80);}}
         finally{busy=false;request=null;clearTimeout(timer);queue();}
     }
     let previousUsable=false,lastStalePaint=0;
-    function tick(){if(!visible()){close();if(last){last=0;snapshotRtt=Infinity;previousUsable=false;notify();queue();}return;}void poll();const ok=usable();if(ok!==previousUsable){previousUsable=ok;notify();queue();}else if(!ok&&performance.now()-lastStalePaint>=1000){lastStalePaint=performance.now();queue();}}
+    function tick(){const showing=visible();if(showing!==wasVisible){wasVisible=showing;visibilityEpoch++;foregroundReady=false;previousUsable=false;nextPoll=0;if(!showing)close();notify();queue();}if(!showing)return;void poll();const ok=usable();if(ok!==previousUsable){previousUsable=ok;notify();queue();}else if(!ok&&performance.now()-lastStalePaint>=1000){lastStalePaint=performance.now();queue();}}
     setInterval(tick,250);
     document.addEventListener('visibilitychange',()=>{if(visible()){nextPoll=0;}tick();});
     window.addEventListener('online',()=>{nextPoll=0;tick();});
-    window.addEventListener('pagehide',close);
+    window.addEventListener('pagehide',()=>{foregroundReady=false;wasVisible=false;visibilityEpoch++;close();});
+    window.addEventListener('pageshow',()=>{nextPoll=0;tick();});
     window.addEventListener('scroll',()=>{if(visible()){void poll();queue();}},{passive:true,capture:true});
     tick();
 })();
