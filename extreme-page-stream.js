@@ -9,9 +9,9 @@ function pageSnapshot(snap,params){
  const venues=(snap.venues||[]).map(v=>{
   const rows=v.symbols||[];
   const observations=new Set(rows.filter(x=>x.observation).sort((a,b)=>Number(b.observation.state!=='candidate')-Number(a.observation.state!=='candidate')||(b.observation.score||0)-(a.observation.score||0)||a.symbol.localeCompare(b.symbol)).slice(0,24).map(x=>x.symbol));
-  return {...v,catalogSymbols:rows.map(x=>[x.symbol,x.quoteUnit,x.quoteVolume24h==null?null:x.quoteVolume24h]),symbols:rows.filter((x,i)=>wanted.has(x.symbol)||edges.has(x.symbol)||observations.has(x.symbol)||(!wanted.size&&i<24)||(x.fresh&&x.bookFresh&&x.paper&&x.paper.state==='active'))};
+  return {...v,catalogSymbols:rows.map(x=>[x.symbol,x.quoteUnit,x.quoteVolume24h==null?null:x.quoteVolume24h]),symbols:rows.filter((x,i)=>wanted.has(x.symbol)||edges.has(x.symbol)||observations.has(x.symbol)||(!wanted.size&&params.get('mode')!=='realtime'&&i<24)||(x.fresh&&x.bookFresh&&x.paper&&x.paper.state==='active'))};
  });
- return {...snap,venues,signals:[],recent:[],pageMode:true,edgeInfo:{count:edgeRows.length,displayed:edges.size}};
+ return {...snap,venues,signals:[],recent:[],pageMode:true,pageBuiltAt:Date.now(),edgeInfo:{count:edgeRows.length,displayed:edges.size}};
 }
 function serve(req,res,snapshot,authorize=()=>true){
  if(clients>=16){res.writeHead(503,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end('Busy');return;}
