@@ -1,6 +1,12 @@
 'use strict';
 // Research-only paper signal. Heuristic score, not a probability.
-const MODEL = 'V9-FLOW-U-13';
+const MODEL = 'V9-FLOW-U-14';
+// A lagged packet is not proof of a broken TCP stream. Reconnect only on actual socket failure, prolonged stream silence, or scheduled renewal.
+function feedLagReport(states,local,limit){
+  const samples=[...states].filter(s=>s.lagSeenLocal!==null&&local-s.lagSeenLocal<=5000&&Number.isFinite(s.observedLag));
+  const percentile=(values)=>{const a=values.filter(Number.isFinite).sort((x,y)=>x-y);return a.length?Math.round(a[Math.ceil(a.length*.95)-1]):null;};
+  return {sampled:samples.length,delayed:samples.filter(s=>Math.abs(s.observedLag)>limit).length,receiveP95Ms:percentile(samples.map(s=>s.observedLag)),publishP95Ms:percentile(samples.map(s=>s.tradePublishLag)),worst:samples.slice().sort((a,b)=>b.observedLag-a.observedLag).slice(0,5).map(s=>({symbol:s.symbol,receiveMs:Math.round(s.observedLag),publishMs:Number.isFinite(s.tradePublishLag)?Math.round(s.tradePublishLag):null}))};
+}
 // Independently track each symbol's persistent event delay.
 function noteFeedLag(g,symbol,local,lag,limit){
     if(!g.lagBySymbol)g.lagBySymbol=new Map();
@@ -278,7 +284,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             s.pending = null;
         }
     } }
-    let reconnectCount=0, handoffCount=0, shadowFailures=0, shadowOwner=null, loopDelayMs=0, loopMaxMs=0, lastTickMono=null; let lastDisconnect=''; const reconnectReasons=Object.create(null);
+    let reconnectCount=0, handoffCount=0, shadowFailures=0, shadowOwner=null, loopDelayMs=0, loopMaxMs=0, lastTickMono=null, lastFeedLog=0; let lastDisconnect=''; const reconnectReasons=Object.create(null);
     function closeShadow(g,failed=false){const w=g.shadow;g.shadow=null;if(shadowOwner===g)shadowOwner=null;if(failed){shadowFailures++;g.shadowNext=clock()+30000;}try{if(w)w.close();}catch{}}
     function noteReconnect(reason){reconnectCount++;lastDisconnect=reason;reconnectReasons[reason]=(reconnectReasons[reason]||0)+1;log('FLOWALL reconnect '+reason);}
     function disconnect(g, retry = true, reason='socket closed') { const w = g.ws; if(retry)noteReconnect(reason); closeShadow(g); g.ws = null; g.open=false; g.backlogAt=0;g.backlogN=0;g.lagBySymbol=null;invalidate(g); g.next = retry ? clock() + Math.min(30000, 1000 * 2 ** Math.min(g.fail++, 5)) + Math.random() * 500 : Infinity; try {
@@ -439,7 +445,8 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
             if (g.kind==='trade') {
                  if(!validFill(p,corrected)||(s.id!==null&&+p.a<=s.id))return;
                  s.observedLag=age;s.tradePublishLag=event-(+p.T);s.lagSeenLocal=t;
-                 if(noteFeedLag(g,s.symbol,t,age,Math.max(2000,freshness())))requestHandoff(g,t,'persistent event delay '+s.symbol);
+                 // Keep the connected stream: one delayed symbol must not interrupt the other 31.
+                 // Freshness gates below still reject delayed packets for signal confirmation.
              }
             if (Math.abs(age)>freshness() || (g.kind==='trade' && (corrected-(+p.T)>freshness() || +p.T>corrected+freshness()))) {
                 // Keep valid sequential delayed fills as timestamped observations.
@@ -605,7 +612,9 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     } void repairTick(now); selectBooks(now);
     if(now>=restNext&&!restBusy&&states.size&&(!markSocket||now-markAt>8000||![...states.values()].some(x=>x.markTime!==null&&exchangeNow(now)-x.markTime<=4000)))void refreshQuotes();
     if(now>=volumeNext&&!volumeBusy&&states.size)void refreshVolumes();
-    if (!cache || now - computed >= 500) compute(now); }
+    if (!cache || now - computed >= 500) compute(now);
+     if(clockReady()&&states.size&&now-lastFeedLog>=30000){lastFeedLog=now;const d=feedLagReport(states.values(),now,freshness());log('FLOWALL FEED_HEALTH '+JSON.stringify({model:MODEL,...d,groups:[...groups.values()].filter(g=>g.open).length,totalGroups:groups.size,loopMs:Math.round(loopDelayMs),loopMaxMs:Math.round(loopMaxMs),computeMs:Math.round(cache?.transport?.processingMs||0),handoffCount,reconnectCount,repairPending:[...states.values()].filter(s=>s.repair).length,active:cache?.activeCount||0,confirmed:confirmedTotal}));}
+    }
     let confirmedTotal=0, invalidTotal=0, completedTotal=0, lastConfirmed=null;const endReasons=Object.create(null), recentEnds=[];
     function auditPaper(s,paper,now,fresh,qfresh){
         const current=s.paper&&s.paper.state==='active'?s.paper:null;
@@ -684,4 +693,4 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
 }
-module.exports = { createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger };
+module.exports = { createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger, feedLagReport };
