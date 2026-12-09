@@ -57,7 +57,7 @@
             row.classList.toggle('v9-paper-down', !!active && !isBuy);
             const symbol = row.dataset.row;
             const observation=isUsable&&st?.detail?st.observation:null;
-            const historical=dailyCurrent()?dailyRows.get(symbol):null, hp=historical?.lastPlan?.at===historical?.lastAt?historical.lastPlan:null;
+            const historical=dailyCurrent()?dailyRows.get(symbol):null, hp=historical?.lastPlan && historical.lastPlan.at===historical.lastAt ? historical.lastPlan : null;
             const historyText=historical?'今日确认 '+historical.count+' 次 · 最近 '+(historical.lastDirection==='up'?'多向':'空向')+' '+new Date(historical.lastAt).toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})+'（历史）':'';
             let q = null;
             if (isUsable && st && st.detail) {
