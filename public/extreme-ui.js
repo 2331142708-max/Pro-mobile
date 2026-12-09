@@ -23,18 +23,49 @@
     const edgeTitle=create('strong','','实时多空优势 · 独立观察'),edgeNote=create('p','','观察不等于确认入场；价格为模拟情景，不是预测。'),edgeList=create('div');
     edgeNote.style.cssText='margin:4px 0;color:#888;font-size:11px';edgeList.style.cssText='height:174px;overflow:auto;overscroll-behavior:contain;white-space:pre-line;font-variant-numeric:tabular-nums';
     edgePanel.append(edgeTitle,edgeNote,edgeList);root.before(edgePanel);
+
     let edgeInfo={count:0};
-    function edgeLine(x){
-        const e=x.edge,sc=e.scenario;
-        return x.symbol+' · '+(e.direction==='up'?'偏多':'偏空')+' · 优势'+e.strength+' · '+new Date(e.at).toLocaleTimeString('zh-CN',{hour12:false})+'\n'+
+    const edgeRecords=new Map();
+    const EDGE_PAUSE_MS=10000,EDGE_HISTORY_LIMIT=24;
+    function reconcileEdge(records,rows,ok,now,receivedAt){
+        const bySymbol=new Map(rows.map(x=>[x.symbol,x]));
+        const ranked=ok?rows.filter(x=>x.fresh&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')&&Number.isFinite(x.edge.at)).sort((a,b)=>Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol)).slice(0,12):[];
+        const selected=new Set(ranked.map(x=>x.symbol));
+        for(const x of ranked){
+            const previous=records.get(x.symbol);
+            const changed=previous&&previous.row.edge.direction!==x.edge.direction;
+            records.set(x.symbol,{row:x,seen:receivedAt,state:'live',reason:'',previousDirection:changed?previous.row.edge.direction:previous?.previousDirection||null,reversalUntil:changed?now+EDGE_PAUSE_MS:previous?.reversalUntil||0});
+        }
+        for(const [symbol,r] of records){
+            if(selected.has(symbol))continue;
+            const x=bySymbol.get(symbol);
+            if(ok&&x?.fresh&&x.edge?.direction==='neutral'){
+                r.state='invalid';r.reason='资金价格优势消失 · 原观察结束';
+            }else if(ok&&x?.fresh&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')){
+                r.state='invalid';r.reason=x.edge.direction!==r.row.edge.direction?'检测到反向 · 原观察失效':'暂离优势榜 · 仅历史';
+            }else if(r.state!=='invalid'){
+                r.state=now-r.seen<EDGE_PAUSE_MS?'paused':'historical';
+                r.reason=!ok?'页面快照待更新':x?.detail?'成交待更新或样本不足':'本次未返回该合约详情';
+            }
+        }
+        const live=[...records.values()].filter(r=>r.state==='live');
+        const history=[...records.values()].filter(r=>r.state!=='live').sort((a,b)=>b.seen-a.seen);
+        for(const r of history.slice(EDGE_HISTORY_LIMIT-live.length))records.delete(r.row.symbol);
+        return {live,history:history.slice(0,EDGE_HISTORY_LIMIT-live.length)};
+    }
+    function edgeLine(r,now){
+        const x=r.row,e=x.edge,sc=e.scenario,live=r.state==='live';
+        const status=live?'实时观察':r.state==='paused'?'暂停 · 非当前信号':r.state==='invalid'?'已结束/失效 · 非当前信号':'历史 · 非当前信号';
+        const reversed=live&&r.previousDirection&&now<r.reversalUntil?' · 原'+(r.previousDirection==='up'?'多向':'空向')+'已失效':'';
+        return x.symbol+' · '+status+' · '+(e.direction==='up'?'偏多':'偏空')+' · 优势'+e.strength+' · '+new Date(e.at).toLocaleTimeString('zh-CN',{hour12:false})+reversed+'\n'+
             '依据：10秒主动买 '+fmt(e.buy10*100,1)+'% / 30秒 '+fmt(e.buy30*100,1)+'% · 30秒价格 '+fmt(e.ret30*100,3)+'% · 净主动资金 '+(e.net30>=0?'+':'−')+amount(Math.abs(e.net30))+' '+(x.quoteUnit||'')+'\n'+
-            '观察价 '+price(e.price)+(sc?' · 模拟目标 '+price(sc.target)+' / 模拟止损 '+price(sc.stop)+' · 60秒观察'+(sc.bookChecked?'':' · 未复核盘口'):' · 暂不生成价格情景')+'\n';
+            (live?'观察价 ':'上次观察价 ')+price(e.price)+(sc?' · '+(live?'模拟目标 ':'历史目标 ')+price(sc.target)+' / '+(live?'模拟止损 ':'历史止损 ')+price(sc.stop)+(live?' · 60秒观察'+(sc.bookChecked?'':' · 未复核盘口'):' · 不可作为当前价格计划'):' · 暂无价格情景')+(live?'':' · '+r.reason)+'\n';
     }
     function drawEdge(ok){
-        if(!ok){set(edgeTitle,'实时多空优势 · 数据待更新');set(edgeList,'行情快照过期，暂停方向和价格展示。');return;}
-        const rows=[...data.values()].filter(x=>x.fresh&&x.edge&&x.edge.direction!=='neutral').sort((a,b)=>Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol)).slice(0,12);
-        set(edgeTitle,'实时多空优势 · '+(edgeInfo.count??rows.length)+'只偏向 · 展示 '+rows.length+'只');
-        set(edgeList,rows.length?rows.map(edgeLine).join('\n'):'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。');
+        const now=performance.now(),view=reconcileEdge(edgeRecords,[...data.values()],ok,now,last);
+        set(edgeTitle,ok?'实时多空优势 · 实时 '+view.live.length+'只 · 暂停/历史 '+view.history.length+'只':'实时多空优势 · 数据待更新 · 保留 '+view.history.length+'条');
+        const lines=[...view.live,...view.history].map(r=>edgeLine(r,now));
+        set(edgeList,lines.length?lines.join('\n'):ok?'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。':'尚未收到有效观察，等待新鲜行情。');
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
@@ -143,7 +174,9 @@
     function wantedSymbols(){
         const rows=[...root.querySelectorAll('.market-row[data-row]')],h=window.innerHeight||800;
         const visible=rows.filter(r=>{const b=r.getBoundingClientRect();return b.bottom>=-h&&b.top<=h*2;});
-        return (visible.length?visible:rows.slice(0,24)).slice(0,48).map(r=>r.dataset.row);
+        const cardSymbols=(visible.length?visible:rows.slice(0,24)).map(r=>r.dataset.row);
+        const tracked=[...edgeRecords.values()].sort((a,b)=>Number(b.state==='live')-Number(a.state==='live')||b.seen-a.seen).slice(0,12).map(r=>r.row.symbol);
+        return [...new Set([...cardSymbols.slice(0,36),...tracked,...cardSymbols])].slice(0,48);
     }
     async function poll(){
         if(busy||!visible()||performance.now()<nextPoll)return;
