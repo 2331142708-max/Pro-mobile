@@ -5,7 +5,8 @@ function pageSnapshot(snap,params){
  const wanted=new Set(String(params.get('symbols')||'').slice(0,4096).split(',').filter(Boolean).slice(0,48));
  const venues=(snap.venues||[]).map(v=>{
   const rows=v.symbols||[];
-  return {...v,catalogSymbols:rows.map(x=>[x.symbol,x.quoteUnit,x.quoteVolume24h==null?null:x.quoteVolume24h]),symbols:rows.filter((x,i)=>wanted.has(x.symbol)||(!wanted.size&&i<24)||(x.fresh&&x.bookFresh&&x.paper&&x.paper.state==='active'))};
+  const observations=new Set(rows.filter(x=>x.observation).sort((a,b)=>Number(b.observation.state!=='candidate')-Number(a.observation.state!=='candidate')||(b.observation.score||0)-(a.observation.score||0)||a.symbol.localeCompare(b.symbol)).slice(0,24).map(x=>x.symbol));
+  return {...v,catalogSymbols:rows.map(x=>[x.symbol,x.quoteUnit,x.quoteVolume24h==null?null:x.quoteVolume24h]),symbols:rows.filter((x,i)=>wanted.has(x.symbol)||observations.has(x.symbol)||(!wanted.size&&i<24)||(x.fresh&&x.bookFresh&&x.paper&&x.paper.state==='active'))};
  });
  return {...snap,venues,signals:[],recent:[],pageMode:true};
 }
