@@ -31,8 +31,8 @@
 
     let edgeInfo={count:0},edgeAuditInfo=null;
     const edgeRecords=new Map();
-    const EDGE_PAUSE_MS=10000,EDGE_HISTORY_LIMIT=24,EDGE_MIN_NET_INFLOW=8000;
-    const qualifiesEdge=x=>Number.isFinite(x?.edge?.net30)&&x.edge.net30>EDGE_MIN_NET_INFLOW;
+    const EDGE_PAUSE_MS=10000,EDGE_HISTORY_LIMIT=24;
+    const qualifiesEdge=x=>x?.edge?.activity?.pass===true;
     function reconcileEdge(records,rows,ok,now,receivedAt){
         const bySymbol=new Map(rows.map(x=>[x.symbol,x]));
         const eligible=rows.filter(x=>x.fresh&&qualifiesEdge(x)&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')&&Number.isFinite(x.edge.at)).sort((a,b)=>(b.edge.quality?.score??-1)-(a.edge.quality?.score??-1)||Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol)) .slice(0,12);
@@ -48,7 +48,7 @@
         for(const [symbol,r] of records){
             if(selected.has(symbol))continue;
             const x=bySymbol.get(symbol);
-            if(!qualifiesEdge(r.row)||(ok&&x?.fresh&&Number.isFinite(x.edge?.net30)&&!qualifiesEdge(x))){records.delete(symbol);continue;}
+            if(!qualifiesEdge(r.row)||(ok&&x?.fresh&&x.edge&&!qualifiesEdge(x))){records.delete(symbol);continue;}
             if(ok&&x?.fresh&&x.edge?.direction==='neutral'){
                 r.state='invalid';r.reason='资金价格优势消失 · 原观察结束';
             }else if(ok&&x?.fresh&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')){
@@ -89,7 +89,7 @@
         const labels=live?['观察价','模拟目标','模拟止损']:['上次观察价','历史目标','历史止损'];
         [e.price,sc?.target,sc?.stop].forEach((v,i)=>{set(f.fields[i].key,labels[i]);set(f.fields[i].val,price(v));});
         [e.buy10,e.buy30].forEach((v,i)=>{const b=f.bars[i],ok=Number.isFinite(v)&&v>=0&&v<=1;set(b.buy,ok?'买 '+fmt(v*100,1)+'%':'买 —');set(b.sell,ok?'卖 '+fmt((1-v)*100,1)+'%':'卖 —');b.b.style.width=ok?v*100+'%':'0%';b.s.style.width=ok?(1-v)*100+'%':'0%';});
-        set(f.basis,'30秒价格 '+fmt(e.ret30*100,3)+'% · 净主动资金 '+(Number.isFinite(e.net30)?(e.net30>=0?'+':'−')+amount(Math.abs(e.net30)):'—')+' '+(x.quoteUnit||''));
+        set(f.basis,'30秒价格 '+fmt(e.ret30*100,3)+'% · 净主动资金 '+(Number.isFinite(e.net30)?(e.net30>=0?'+':'−')+amount(Math.abs(e.net30)):'—')+' '+(x.quoteUnit||'')+(e.activity?' · '+(live?'':'历史')+'振幅30秒 '+fmt(e.activity.range30*100,3)+'% / 10秒 '+fmt(e.activity.range10*100,3)+'% · 变价 '+e.activity.changeSeconds+'/10秒':''));
         set(f.foot,live?(sc?'60秒观察'+(sc.bookChecked?' · 已复核盘口':' · 未复核盘口'):'暂无价格情景 · 仅方向观察')+reversed:(r.reason||'历史观察')+' · 不可作为当前价格计划');if(q&&live)set(f.foot,f.foot.textContent+' · '+(q.reasons?.length?q.reasons.join(' / '):'资金价格质量复核通过')+' · 规则分非胜率');
     }
     function renderEdgeCards(rows,now,emptyText){
@@ -111,9 +111,9 @@
         if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
         if(marketView!=='realtime')return;
         const ag=edgeAuditInfo?.groups,rate=g=>g?.settled?fmt(100*g.correct/g.settled,1)+'%':'—';
-        set(edgeNote,'筛选：30秒净主动资金 >8000（各合约计价币单位）；历史统计为原未筛选样本。规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
+        set(edgeNote,'价格活跃度筛选：30秒振幅≥0.20%，10秒振幅≥0.08%，10秒内有成交≥6秒、有价格变化≥3秒；不限净资金额。规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+(ag.activePrice?' / 活跃筛选 '+ag.activePrice.settled+'样本 '+rate(ag.activePrice)+'（持平 '+ag.activePrice.flat+'）':'')+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
         const ordered=shownLive.slice().sort((a,b)=>Number(!!b.row.edge.scenario)-Number(!!a.row.edge.scenario)||(b.row.edge.quality?.score??-1)-(a.row.edge.quality?.score??-1)||Number(b.row.edge.strength==='较强')-Number(a.row.edge.strength==='较强')||b.row.edge.weight-a.row.edge.weight||a.row.symbol.localeCompare(b.row.symbol));
-        renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无满足30秒净主动资金大于8000且方向有效的实时观察。':'尚未收到有效观察，等待新鲜行情。');
+        renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无符合价格活跃度且方向有效的实时观察。':'尚未收到有效观察，等待新鲜行情。');
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
