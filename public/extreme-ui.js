@@ -31,10 +31,11 @@
 
     let edgeInfo={count:0},edgeAuditInfo=null;
     const edgeRecords=new Map();
-    const EDGE_PAUSE_MS=10000,EDGE_HISTORY_LIMIT=24;
+    const EDGE_PAUSE_MS=10000,EDGE_HISTORY_LIMIT=24,EDGE_MIN_NET_INFLOW=8000;
+    const qualifiesEdge=x=>Number.isFinite(x?.edge?.net30)&&x.edge.net30>EDGE_MIN_NET_INFLOW;
     function reconcileEdge(records,rows,ok,now,receivedAt){
         const bySymbol=new Map(rows.map(x=>[x.symbol,x]));
-        const eligible=rows.filter(x=>x.fresh&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')&&Number.isFinite(x.edge.at)).sort((a,b)=>(b.edge.quality?.score??-1)-(a.edge.quality?.score??-1)||Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol)) .slice(0,12);
+        const eligible=rows.filter(x=>x.fresh&&qualifiesEdge(x)&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')&&Number.isFinite(x.edge.at)).sort((a,b)=>(b.edge.quality?.score??-1)-(a.edge.quality?.score??-1)||Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol)) .slice(0,12);
         const ranked=ok?eligible:[];
         // A delayed response can seed historical cards, never live cards.
         if(!ok&&receivedAt){for(const x of eligible){const prev=records.get(x.symbol);if(!prev)records.set(x.symbol,{row:x,seen:receivedAt-EDGE_PAUSE_MS,state:'historical',reason:'收到延迟快照 · 非实时',previousDirection:null,reversalUntil:0});}}
@@ -47,6 +48,7 @@
         for(const [symbol,r] of records){
             if(selected.has(symbol))continue;
             const x=bySymbol.get(symbol);
+            if(!qualifiesEdge(r.row)||(ok&&x?.fresh&&Number.isFinite(x.edge?.net30)&&!qualifiesEdge(x))){records.delete(symbol);continue;}
             if(ok&&x?.fresh&&x.edge?.direction==='neutral'){
                 r.state='invalid';r.reason='资金价格优势消失 · 原观察结束';
             }else if(ok&&x?.fresh&&x.edge&&(x.edge.direction==='up'||x.edge.direction==='down')){
@@ -109,9 +111,9 @@
         if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
         if(marketView!=='realtime')return;
         const ag=edgeAuditInfo?.groups,rate=g=>g?.settled?fmt(100*g.correct/g.settled,1)+'%':'—';
-        set(edgeNote,'规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
+        set(edgeNote,'筛选：30秒净主动资金 >8000（各合约计价币单位）；历史统计为原未筛选样本。规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
         const ordered=shownLive.slice().sort((a,b)=>Number(!!b.row.edge.scenario)-Number(!!a.row.edge.scenario)||(b.row.edge.quality?.score??-1)-(a.row.edge.quality?.score??-1)||Number(b.row.edge.strength==='较强')-Number(a.row.edge.strength==='较强')||b.row.edge.weight-a.row.edge.weight||a.row.symbol.localeCompare(b.row.symbol));
-        renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无足够新鲜样本或资金价格尚未共振；不强制制造方向。':'尚未收到有效观察，等待新鲜行情。');
+        renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无满足30秒净主动资金大于8000且方向有效的实时观察。':'尚未收到有效观察，等待新鲜行情。');
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
