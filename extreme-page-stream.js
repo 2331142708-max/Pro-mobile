@@ -4,7 +4,7 @@ let clients=0;
 function pageSnapshot(snap,params){
  const wanted=new Set(String(params.get('symbols')||'').slice(0,4096).split(',').filter(Boolean).slice(0,48));
  const allRows=(snap.venues||[]).flatMap(v=>v.symbols||[]);
- const edgeRows=allRows.filter(x=>x.fresh&&x.edge&&x.edge.direction!=='neutral').sort((a,b)=>(b.edge.quality?.score??-1)-(a.edge.quality?.score??-1)||Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol));
+ const edgeRows=allRows.filter(x=>x.fresh&&x.edge&&x.edge.direction!=='neutral'&&Number.isFinite(x.edge.net30)&&x.edge.net30>8000).sort((a,b)=>(b.edge.quality?.score??-1)-(a.edge.quality?.score??-1)||Number(b.edge.strength==='较强')-Number(a.edge.strength==='较强')||b.edge.weight-a.edge.weight||a.symbol.localeCompare(b.symbol));
  const edges=new Set(edgeRows.slice(0,12).map(x=>x.symbol));
  const venues=(snap.venues||[]).map(v=>{
   const rows=v.symbols||[];
