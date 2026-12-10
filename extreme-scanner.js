@@ -87,7 +87,7 @@ function edgeQuality(s,end,a,b,c,flow,d,bookImb,spread){
 // Frozen samples; compare legacy strong and new >=70 on identical observation rules.
 function newEdgeAudit(clock=Date.now){
     const make=()=>({started:0,settled:0,invalid:0,correct:0,flat:0,costPositive:0,scenarioCount:0,target:0,stop:0,ambiguous:0,timeout:0});
-    const groups={all:make(),oldStrong:make(),newHigh:make()},startedAt=clock(),invalidReasons=Object.create(null);
+    const groups={all:make(),oldStrong:make(),newHigh:make(),activePrice:make()},startedAt=clock(),invalidReasons=Object.create(null);
     function finish(p,result,reason='未知原因'){
         if(!result)invalidReasons[reason]=(invalidReasons[reason]||0)+1;
         for(const key of p.groups){const g=groups[key];if(!result){g.invalid++;continue;}g.settled++;g.correct+=Number(result.ret>0);g.flat+=Number(result.ret===0);g.costPositive+=Number(result.ret>p.cost);if(result.hit){g.scenarioCount++;g[result.hit]++;}}
@@ -108,13 +108,21 @@ function newEdgeAudit(clock=Date.now){
             }
         }
         if(!s.edgeAuditPending&&continuous&&fresh&&edge&&edge.direction!=='neutral'&&edge.quality&&now>=(s.edgeAuditNext||0)){
-            const start=Math.ceil(now/1000)*1000,keys=['all'];if(edge.strength==='较强')keys.push('oldStrong');if(edge.quality.score>=70)keys.push('newHigh');
+            const start=Math.ceil(now/1000)*1000,keys=['all'];if(edge.strength==='较强')keys.push('oldStrong');if(edge.quality.score>=70)keys.push('newHigh');if(edge.activity?.pass)keys.push('activePrice');
             s.edgeAuditPending={at:now,start,until:start+60000,first:s.first,gaps:s.gaps,price:edge.price,d:edge.direction==='up'?1:-1,groups:keys,scenario:edge.scenario,cost:.0014+(edge.spread??0)};
             s.edgeAuditNext=start+60000;for(const k of keys)groups[k].started++;
         }
     }
     function abandon(s){if(s.edgeAuditPending){finish(s.edgeAuditPending,null,'样本重置或合约移除');s.edgeAuditPending=null;}}
     return {observe,abandon,snapshot:()=>({model:'EDGE-Q1',startedAt,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,v])=>[k,{...v}]))})};
+}
+// Price activity gate for observational display only. No future price or fill guarantee.
+function edgeActivity(s,end,a,b,px){
+    const range30=(b.hi-b.lo)/px,range10=(a.hi-a.lo)/px;
+    let tradeSeconds=0,changeSeconds=0,prev=null;
+    for(let t=end-10000;t<end;t+=1000){const v=s.bins.get(t);if(!v||!v[2])continue;tradeSeconds++;const first=v[3],last=v[4],hi=v[5]??last,lo=v[6]??last;if(hi>lo||(prev!==null&&first!==prev))changeSeconds++;prev=last;}
+    const pass=Number.isFinite(range30)&&Number.isFinite(range10)&&range30>=.002&&range10>=.0008&&tradeSeconds>=6&&changeSeconds>=3;
+    return {pass,range30,range10,tradeSeconds,changeSeconds};
 }
 // Separate observational module: no influence on paper confirmation or ledger.
 function marketEdge(s,now,end,fresh,qfresh){
@@ -127,7 +135,7 @@ function marketEdge(s,now,end,fresh,qfresh){
     const spread=q&&q.bid>0&&q.ask>=q.bid?(q.ask-q.bid)/((q.ask+q.bid)/2):null;
     const bookImb=q&&q.bq+q.aq>0?(q.bq-q.aq)/(q.bq+q.aq):null;
     const strong=direction!=='neutral'&&Math.abs(flow)>=.3&&Math.sign(a.imb)===Math.sign(b.imb)&&c.n>=20&&Math.sign(c.imb)===Math.sign(flow);
-    const edge={direction,strength:strong?'较强':direction==='neutral'?'不明确':'一般',at:s.last,price:px,buy10:(a.imb+1)/2,buy30:(b.imb+1)/2,ret30:move,net30:b.buy-b.sell,count30:b.n,bookImb,weight:Math.abs(flow),scenario:null};
+    const edge={direction,strength:strong?'较强':direction==='neutral'?'不明确':'一般',at:s.last,price:px,buy10:(a.imb+1)/2,buy30:(b.imb+1)/2,ret30:move,net30:b.buy-b.sell,count30:b.n,bookImb,weight:Math.abs(flow),activity:edgeActivity(s,end,a,b,px),scenario:null};
     // Illustrative paper scenario based on observed range, not a prediction or fill estimate.
     if(direction!=='neutral'&&s.first<=end-60000&&c.n>=20&&Number.isFinite(c.lo)&&Number.isFinite(c.hi)&&c.lo>0&&c.hi>=c.lo){
         const d=direction==='up'?1:-1;
