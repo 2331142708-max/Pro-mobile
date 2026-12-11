@@ -111,11 +111,12 @@ function newTenMinuteAudit(clock=Date.now){
         return keys;
     }
     const startedAt=clock(), invalidReasons=Object.create(null);
-    let pending=0;
+    let pending=0, waitingData=0, recovered=0, delayedEntry=0, relaxedEndpoint=0;
+    const entryWait=5000, settleGrace=90000, endpointLookback=10000;
     // A fixed descriptive split, not an empirically calibrated threshold or a trigger.
     const rangeSplit=.0035, fee=.0014, assumedSlippage=.0005, targetDistance=.008, stopDistance=.003;
     function outcome(s,p,price,seconds){
-        const end=p.start+seconds*1000,tail=sum(s,end-2000,end);
+        const end=p.start+seconds*1000,tail=sum(s,end-endpointLookback,end),strictTail=sum(s,end-2000,end);
         if(!tail.n||!Number.isFinite(tail.last)||tail.last<=0)return null;
         let gross=null,hit='timeout';
         for(let t=p.start;t<end;t+=1000){
@@ -127,11 +128,11 @@ function newTenMinuteAudit(clock=Date.now){
         }
         const ret=p.d*(tail.last/price-1);
         if(gross===null)gross=ret;
-        return {net:gross-p.cost,hit,correct:ret>0};
+        return {net:gross-p.cost,hit,correct:ret>0,relaxed:!strictTail.n};
     }
     function finish(s,reason){
         const p=s.tenMinutePending;if(!p)return;
-        s.tenMinutePending=null;pending--;
+        s.tenMinutePending=null;pending--;if(p.waiting)waitingData--;
         let one=null,ten=null,early=null;
         const first=s.bins.get(p.start);
         if(!reason&&(!first||!first[2]||!Number.isFinite(first[3])||first[3]<=0))reason='起始秒无有效成交';
@@ -143,6 +144,7 @@ function newTenMinuteAudit(clock=Date.now){
             if(!one||!ten)reason='配对观察终点缺少成交';
         }
         if(reason)invalidReasons[reason]=(invalidReasons[reason]||0)+1;
+        else {if(p.interrupted)recovered++;if(p.start>p.requestedStart)delayedEntry++;if(one.relaxed||ten.relaxed)relaxedEndpoint++;}
         for(const key of p.groups){
             const g=groups[key];if(reason){g.invalid++;continue;}
             g.settled++;if(p.bookMissing)g.bookMissing++;
@@ -153,8 +155,29 @@ function newTenMinuteAudit(clock=Date.now){
     function observe(s,edge,now,end,continuous,fresh){
         const p=s.tenMinutePending;
         if(p){
-            if(!continuous||s.gaps!==p.gaps||s.first!==p.first||now<p.at||now>p.until+3000)finish(s,'成交连续性或结算时间失效');
-            else if(end>=p.until)finish(s,fresh?null:'结算行情过期');
+            // Historical research uses verified event-time coverage, not live freshness.
+            // A successful ID-gap repair preserves bins; a real reset calls abandon().
+            const local=clock();
+            const waiting=(!continuous||!fresh||end>=p.until&&!(s.last>=p.until));
+            if(waiting)p.interrupted=true;
+            if(waiting!==!!p.waiting){waitingData+=waiting?1:-1;p.waiting=waiting;}
+            if(s.first!==p.first)finish(s,'真实成交历史重置');
+            else if(local>p.deadlineLocal||local<p.createdLocal-1000)finish(s,'等待连续成交超时或本地时钟回退');
+            else if(!s.repair&&!s.resumePending&&Number.isFinite(s.last)){
+                if(!p.entryReady){
+                    for(let t=p.requestedStart;t<p.requestedStart+entryWait;t+=1000){
+                        const b=s.bins.get(t);
+                        if(b&&b[2]&&Number.isFinite(b[3])&&b[3]>0&&s.last>=t+1000){
+                            p.start=t;p.until=t+600000;p.entryReady=true;s.tenMinuteNext=p.until;break;
+                        }
+                    }
+                    if(!p.entryReady&&s.last>=p.requestedStart+entryWait)finish(s,'起始5秒无有效成交');
+                }
+                // A post-horizon sequential trade proves the preceding bins are complete.
+                if(s.tenMinutePending===p&&p.entryReady&&s.last>=p.until){
+                    finish(s,null);
+                }
+            }
         }
         if(s.tenMinutePending||!continuous||!fresh||!edge||!edge.activity?.pass||!edge.quality||!['up','down'].includes(edge.direction)||now<(s.tenMinuteNext||0)||!Number.isFinite(edge.price)||edge.price<=0||s.first===null||s.first>end-60000)return;
         const w=sum(s,end-60000,end);
@@ -165,11 +188,12 @@ function newTenMinuteAudit(clock=Date.now){
         const cost=fee+assumedSlippage+(bookMissing?0:edge.spread);
         const start=Math.ceil(now/1000)*1000;
         const keys=['all',low?'lowRange':'highRange',low?(strong?'lowStrong':'lowOther'):(strong?'highStrong':'highOther'),...cohortKeys(s,edge,end)];
-        s.tenMinutePending={at:now,start,until:start+600000,first:s.first,gaps:s.gaps,d:edge.direction==='up'?1:-1,groups:keys,cost,bookMissing};
+        const createdLocal=clock();
+        s.tenMinutePending={at:now,start,requestedStart:start,until:start+600000,createdLocal,deadlineLocal:createdLocal+600000+entryWait+settleGrace+1000,entryReady:false,waiting:false,interrupted:false,first:s.first,d:edge.direction==='up'?1:-1,groups:keys,cost,bookMissing};
         s.tenMinuteNext=start+600000;pending++;for(const k of keys)groups[k].started++;
     }
     function abandon(s){if(s.tenMinutePending)finish(s,'样本重置或合约移除');}
-    function snapshot(){return {model:'V9-PAIR-10M-SHADOW-2',mode:'aggregate-only',factors:[...factors],startedAt,pending,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
+    function snapshot(){return {model:'V9-PAIR-10M-SHADOW-3',mode:'aggregate-only',factors:[...factors],startedAt,pending,waitingData,recovered,delayedEntry,relaxedEndpoint,entryWaitSeconds:entryWait/1000,settleGraceSeconds:settleGrace/1000,endpointLookbackSeconds:endpointLookback/1000,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
     return {observe,abandon,snapshot};
 }
 
@@ -585,7 +609,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         if (k > s.prune) {
             s.prune = k;
             for (const x of s.bins.keys()) {
-                if (x < k - 605000)
+                if (x < k - 605000 && (!s.tenMinutePending || x < s.tenMinutePending.requestedStart || x < k - 700000))
                     s.bins.delete(x);
                 else
                     break;
