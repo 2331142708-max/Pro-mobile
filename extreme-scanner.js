@@ -88,7 +88,28 @@ function edgeQuality(s,end,a,b,c,flow,d,bookImb,spread){
 // Aggregate-only paired horizon study. No execution, recommendations or new directional output.
 function newTenMinuteAudit(clock=Date.now){
     const make=()=>({started:0,settled:0,invalid:0,bookMissing:0,earlyOpposite:0,earlyKnown:0,one:{netSum:0,positive:0,target:0,stop:0,timeout:0,correct:0},ten:{netSum:0,positive:0,target:0,stop:0,timeout:0,correct:0}});
-    const groups=Object.fromEntries(['all','lowRange','highRange','lowStrong','lowOther','highStrong','highOther'].map(k=>[k,make()]));
+    // Predeclared aggregate diagnostic cohorts, not independent trading systems.
+    const factors=['trend3','trend5','flow','volume','book','risk','score'];
+    const groups=Object.fromEntries(['all','lowRange','highRange','lowStrong','lowOther','highStrong','highOther',...factors.flatMap(k=>[k+'Yes',k+'No',k+'Unknown'])].map(k=>[k,make()]));
+    function cohortKeys(s,edge,end){
+        const d=edge.direction==='up'?1:-1, keys=[];
+        function add(k,v){keys.push(k+(v===null?'Unknown':v?'Yes':'No'));}
+        function window(n){
+            if(!Number.isFinite(s.first)||s.first>end-n*1000||(Number.isFinite(s.connectedAt)&&s.connectedAt>end-n*1000))return null;
+            const x=sum(s,end-n*1000,end);
+            return x.n>=20&&x.total>0&&Number.isFinite(x.first)&&x.first>0&&Number.isFinite(x.last)&&x.last>0?x:null;
+        }
+        for(const [k,n] of [['trend3',180],['trend5',300]]){const x=window(n);add(k,x?d*x.ret>0:null);}
+        const intervals=[0,10,20].map(n=>sum(s,end-(n+10)*1000,end-n*1000));
+        add('flow',intervals.every(x=>x.n>0&&x.total>0)?intervals.every(x=>d*x.imb>0):null);
+        const rel=edge.quality.relativeVolume;
+        add('volume',Number.isFinite(rel)?rel>=1:null);
+        add('book',Number.isFinite(edge.spread)&&edge.spread>=0&&Number.isFinite(edge.bookImb)?d*edge.bookImb>0:null);
+        const reasons=edge.quality.reasons;
+        add('risk',Array.isArray(reasons)?!reasons.some(x=>['资金价格背离','短窗反向','急涨跌后谨慎','资金减速'].includes(x)):null);
+        add('score',Number.isFinite(edge.quality.score)?edge.quality.score>=70:null);
+        return keys;
+    }
     const startedAt=clock(), invalidReasons=Object.create(null);
     let pending=0;
     // A fixed descriptive split, not an empirically calibrated threshold or a trigger.
@@ -143,12 +164,12 @@ function newTenMinuteAudit(clock=Date.now){
         const low=range<=rangeSplit,strong=edge.strength==='较强',bookMissing=!Number.isFinite(edge.spread)||edge.spread<0;
         const cost=fee+assumedSlippage+(bookMissing?0:edge.spread);
         const start=Math.ceil(now/1000)*1000;
-        const keys=['all',low?'lowRange':'highRange',low?(strong?'lowStrong':'lowOther'):(strong?'highStrong':'highOther')];
+        const keys=['all',low?'lowRange':'highRange',low?(strong?'lowStrong':'lowOther'):(strong?'highStrong':'highOther'),...cohortKeys(s,edge,end)];
         s.tenMinutePending={at:now,start,until:start+600000,first:s.first,gaps:s.gaps,d:edge.direction==='up'?1:-1,groups:keys,cost,bookMissing};
         s.tenMinuteNext=start+600000;pending++;for(const k of keys)groups[k].started++;
     }
     function abandon(s){if(s.tenMinutePending)finish(s,'样本重置或合约移除');}
-    function snapshot(){return {model:'V9-PAIR-10M-SHADOW-1',mode:'aggregate-only',startedAt,pending,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
+    function snapshot(){return {model:'V9-PAIR-10M-SHADOW-2',mode:'aggregate-only',factors:[...factors],startedAt,pending,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
     return {observe,abandon,snapshot};
 }
 
