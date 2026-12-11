@@ -85,13 +85,13 @@
         const count=['spotLink','oiRise','liquidationBuy','fundingPositive','basisPositive'].filter(k=>typeof v[k]==='boolean').length;
         const age=ms=>Number.isFinite(ms)?Math.floor(ms/1000)+'秒前':'尚无样本';
         const label=(k,yes,no,missing='缺数据')=>v[k]===true?yes:v[k]===false?no:missing;
-        const spot=h?(h.enabled===false?'采集关闭':!h.spotConnected?'连接待恢复':h.spotAge==null?'未收到该现货报价':age(h.spotAge)+' · 等待有效60秒窗口'):'缺数据';
+        const spot=h?(h.enabled===false?'采集关闭':!h.spotConnected?'连接待恢复':h.spotAge==null?'未收到该现货报价':age(h.spotAge)+' · '+(h.spotSamples??0)+'个缓存样本 · 等待有效60秒窗口'):'缺数据';
         const oi=h?(h.oiError?'接口异常 · '+h.oiError:h.oiSamples<2?'等待两次采样':'样本 '+age(h.oiAge)+' · 超出复核时限'):'缺数据';
         const liq=h?(h.enabled===false?'采集关闭':!h.liquidationConnected?'连接待恢复':'60秒窗口内无有效公开快照（非零爆仓证明）'):'缺数据';
-        const fr=h?.fundingRest;
-        const fund=fr&&Number.isFinite(fr.rate)&&Number.isFinite(fr.at)?(fr.rate*100).toFixed(4)+'% · REST '+new Date(fr.at).toLocaleTimeString('zh-CN',{hour12:false})+'（仅参考，不计复核）':h?.fundingError?'备用接口异常 · '+h.fundingError:'等待有效费率';
+        const fr=h?.fundingWS||h?.fundingRest;
+        const fund=fr&&Number.isFinite(fr.rate)&&Number.isFinite(fr.at)?(fr.rate*100).toFixed(4)+'% · '+(h?.fundingWS?'WS':'REST')+' '+new Date(fr.at).toLocaleTimeString('zh-CN',{hour12:false})+'（仅参考，不计复核）':h?.fundingError?'本合约备用接口异常 · '+h.fundingError:'等待本合约有效费率';
         const p=x.paper,confirmed=x.fresh&&x.bookFresh&&p?.state==='active';
-        return '新增指标复核 · '+count+'/5满足原数据时效 · 仅模拟研究\n现货 '+label('spotLink','同向','未同向',spot)+' · OI '+label('oiRise','增加','未增加',oi)+'\n爆仓快照 '+label('liquidationBuy','BUY','SELL',liq)+'\n资金费率 '+label('fundingPositive','正','非正',fund)+'\n合约价差 '+label('basisPositive','高于现货','未高于现货','等待时间对齐报价')+'\n原模型状态：'+(confirmed?'已确认模拟观察（'+(p.direction===x.edge.direction?'同向':'不同向')+'）':'未确认模拟观察')+'；新增指标未验证';
+        return '新增指标复核 · '+count+'/5满足原数据时效 · 仅模拟研究\n现货 '+label('spotLink','同向','未同向',spot)+' · OI '+label('oiRise','增加','未增加',oi)+'\n爆仓快照 '+label('liquidationBuy','BUY','SELL',liq)+'\n资金费率 '+label('fundingPositive','正','非正',fund)+(typeof v.fundingPositive==='boolean'&&fr?' · '+fund:'')+'\n合约价差 '+label('basisPositive','高于现货','未高于现货','等待时间对齐报价')+'\n原模型状态：'+(confirmed?'已确认模拟观察（'+(p.direction===x.edge.direction?'同向':'不同向')+'）':'未确认模拟观察')+'；新增指标未验证';
     }
     function paintEdgeCard(f,r,now){
         const x=r.row,e=x.edge,sc=e.scenario,live=r.state==='live',up=e.direction==='up';
