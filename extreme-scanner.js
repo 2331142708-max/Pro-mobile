@@ -415,7 +415,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     // Public-data aggregate research, enabled by default; V9_EXTENDED_RESEARCH=0 disables auxiliary connections. No user/account/trading endpoints.
     const extendedResearch=process.env.V9_EXTENDED_RESEARCH!=='0';
     let extraSockets=new Map(),extraNext=new Map(),extraOpened=new Map(),extraSeen=new Map(),oiNext=0,oiBusy=false,oiCursor=0,oiOK=0,oiError='';
-    let fundingNext=0,fundingBusy=false,fundingError='',fundingOK=0;
+    let fundingNext=0,fundingBusy=false,fundingError='',fundingOK=0,fundingCursor=0;
     function closeExtra(kind,retry=true){
         const w=extraSockets.get(kind);extraSockets.delete(kind);extraOpened.delete(kind);extraSeen.delete(kind);extraNext.set(kind,retry?clock()+30000:Infinity);
         for(const s of states.values()){if(kind==='spot')s.researchSpot=[];else s.researchLiq=null;}
@@ -468,9 +468,11 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
                     if(!res.ok){if(res.status===429||res.status===418)delay=300000;throw Error('HTTP '+res.status);}
                     const x=await res.json(),at=Number(x.time),value=Number(x.openInterest);
                     if(!active||gen!==generation||epoch!==syncEpoch||!clockReady()||states.get(s.symbol)!==s||x.symbol!==s.raw)return;
-                    if(!Number.isFinite(at)||Math.abs(exchangeNow()-at)>10000||!Number.isFinite(value)||value<=0)throw Error('invalid or stale OI');
+                    if(!Number.isFinite(at)||!Number.isFinite(value)||value<=0)throw Error('invalid OI fields');
+                    if(Math.abs(exchangeNow()-at)>10000)throw Error('OI timestamp difference '+Math.round(exchangeNow()-at)+'ms');
+                    s.researchOIError='';
                     if(!s.researchOI||at>s.researchOI.at){s.researchOI={at,value,previous:s.researchOI?{at:s.researchOI.at,value:s.researchOI.value}:null};oiOK++;}
-                }catch(e){errors.push(String(e.message||e).slice(0,100));delay=Math.max(delay,10000);}finally{clearTimeout(timer);}
+                }catch(e){const msg=String(e.message||e).slice(0,100);if(active&&gen===generation&&epoch===syncEpoch&&states.get(s.symbol)===s)s.researchOIError=msg;errors.push(msg);delay=Math.max(delay,10000);}finally{clearTimeout(timer);}
             }));
             if(gen===generation)oiError=errors[0]||'';
         }finally{oiBusy=false;oiNext=clock()+delay;}
@@ -479,19 +481,23 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     // the strict WebSocket cohort inputs or change historical simulation definitions.
     async function sampleFunding(){
         if(!active||fundingBusy||!clockReady()||!states.size)return;
-        fundingBusy=true;const gen=generation,epoch=syncEpoch,ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),4000);let delay=30000;
+        // Avoid the all-symbol REST request which timed out on the deployment.
+        // One rotating request per five seconds, only where the WS sample is absent.
+        // This is a low-frequency diagnostic fallback, not full-market coverage.
+        const now=exchangeNow(),rows=[...states.values()].filter(s=>s.contractType==='PERPETUAL'&&(!s.researchMark||!Number.isFinite(s.researchMark.rate)||Math.abs(now-s.researchMark.at)>4000));
+        if(!rows.length){fundingNext=clock()+5000;return;}
+        const s=rows[fundingCursor++%rows.length];
+        fundingBusy=true;const gen=generation,epoch=syncEpoch,ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),4000);let delay=5000;
         try{
-            const res=await fetcher('https://fapi.binance.com/fapi/v1/premiumIndex',{signal:ctrl.signal,cache:'no-store'});
+            const res=await fetcher('https://fapi.binance.com/fapi/v1/premiumIndex?symbol='+encodeURIComponent(s.raw),{signal:ctrl.signal,cache:'no-store'});
             if(!res.ok){if(res.status===429||res.status===418)delay=300000;throw Error('HTTP '+res.status);}
-            const rows=await res.json();if(!Array.isArray(rows))throw Error('invalid funding response');
-            if(!active||gen!==generation||epoch!==syncEpoch||!clockReady())return;
-            let accepted=0;const now=exchangeNow();
-            for(const x of rows){const s=states.get(x.symbol),at=Number(x.time),rate=x.lastFundingRate==null||String(x.lastFundingRate).trim()===''?NaN:Number(x.lastFundingRate);
-                if(!s||s.contractType!=='PERPETUAL'||!Number.isFinite(at)||Math.abs(now-at)>60000||!Number.isFinite(rate))continue;
-                if(!s.researchFundingRest||at>=s.researchFundingRest.at){s.researchFundingRest={at,rate};accepted++;}
-            }
-            fundingOK=accepted;fundingError=accepted?'':'no valid funding rows';
-        }catch(e){fundingError=String(e.message||e).slice(0,100);delay=Math.max(delay,60000);}finally{clearTimeout(timer);fundingBusy=false;fundingNext=clock()+delay;}
+            const x=await res.json();
+            if(!active||gen!==generation||epoch!==syncEpoch||!clockReady()||states.get(s.symbol)!==s)return;
+            const at=Number(x.time),rate=x.lastFundingRate==null||String(x.lastFundingRate).trim()===''?NaN:Number(x.lastFundingRate);
+            if(x.symbol!==s.raw||!Number.isFinite(at)||Math.abs(exchangeNow()-at)>60000||!Number.isFinite(rate))throw Error('invalid or stale funding');
+            if(!s.researchFundingRest||at>=s.researchFundingRest.at)s.researchFundingRest={at,rate};
+            s.researchFundingError='';fundingOK++;fundingError='';
+        }catch(e){const msg=String(e.message||e).slice(0,100);if(active&&gen===generation&&epoch===syncEpoch&&states.get(s.symbol)===s){s.researchFundingError=msg;fundingError=msg;}delay=Math.max(delay,10000);}finally{clearTimeout(timer);fundingBusy=false;fundingNext=clock()+delay;}
     }
     // Independently compare Binance server time with the local clock. Never infer clock offset from delayed WebSocket messages.
     let sync = null, syncBusy = false, syncNext = 0, syncError = '正在校时', syncEpoch = 0;
@@ -500,7 +506,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     function exchangeNow(local=clock()) { return local + (sync ? sync.offset : 0); }
     function freshness() { return 2000 - (sync ? sync.uncertainty : 2000); }
     function resetTimeData() {
-        for (const s of states.values()) { if(s.paper)s.invalidReason='校时重置';s.paper=null;s.pending=null;s.book=null;s.bookOnline=false;s.mark=null;s.markTime=null;s.researchMark=null;s.researchFundingRest=null;s.researchSpot=[];s.researchLiq=null;s.researchOI=null;s.view=null;s.resumePending=true; }
+        for (const s of states.values()) { if(s.paper)s.invalidReason='校时重置';s.paper=null;s.pending=null;s.book=null;s.bookOnline=false;s.mark=null;s.markTime=null;s.researchMark=null;s.researchFundingRest=null;s.researchFundingError='';s.researchSpot=[];s.researchLiq=null;s.researchOI=null;s.researchOIError='';s.view=null;s.resumePending=true; }
         quotes.clear(); cache=null;
     }
     async function calibrate() {
@@ -1006,7 +1012,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
                 edge.research={at:end,...supplementalCohorts(s,end,edge.direction==='up'?1:-1)};
                 const spot=s.researchSpot?.at(-1),oi=s.researchOI,liq=s.researchLiq,fr=s.researchFundingRest;
                 const ageOf=v=>v&&Number.isFinite(v.at)&&v.at<=now?now-v.at:null;
-                edge.researchHealth={enabled:extendedResearch,spotConnected:extraOpened.has('spot'),liquidationConnected:extraOpened.has('liquidation'),spotAge:ageOf(spot),oiAge:ageOf(oi),oiSamples:oi?(oi.previous?2:1):0,oiError,liquidationAge:ageOf(liq),fundingAge:ageOf(s.researchMark),fundingError,fundingRest:timeOK&&ageOf(fr)!==null&&ageOf(fr)<=90000?fr:null};
+                edge.researchHealth={enabled:extendedResearch,spotConnected:extraOpened.has('spot'),liquidationConnected:extraOpened.has('liquidation'),spotAge:ageOf(spot),oiAge:ageOf(oi),oiSamples:oi?(oi.previous?2:1):0,oiError:s.researchOIError||'',spotSamples:s.researchSpot?.length||0,liquidationAge:ageOf(liq),fundingAge:ageOf(s.researchMark),fundingError:s.researchFundingError||'',fundingWS:timeOK&&ageOf(s.researchMark)!==null&&ageOf(s.researchMark)<=4000&&Number.isFinite(s.researchMark.rate)?s.researchMark:null,fundingRest:timeOK&&ageOf(fr)!==null&&ageOf(fr)<=90000?fr:null};
             }
             symbols.push({ quoteVolume24h:volumes.has(s.symbol)?volumes.get(s.symbol):null, restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, lastObservedPrice:s.price, lastObservedPriceAt:s.last, quoteUnit: s.unit, edge, observation, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流重连中' : s.repair ? '成交缺口补查中 · 暂不生成计划' : s.resumePending ? '等待首笔成交核对连续性' : delayed ? '成交传输延迟 · 历史资金仅观察' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed:!!warmed, lastTradeAgeMs: age, feedLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.observedLag:null,publishLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.tradePublishLag??null:null, tradeFlow: { state: observed ? 'live' : windows.length ? 'historical' : 'waiting', ageMs: flowAt===null?null:Math.max(0,now-flowAt), at:flowAt, windows } });
         }
@@ -1020,7 +1026,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     function snapshot() { const now = clock(); return cache && now - computed < 750 ? cache : compute(now); }
     function start() { var _a; if (active)
         return; active = true; nextCatalog = 0; markNext = 0; tick(); timer = setInterval(tick, 250); (_a = timer.unref) === null || _a === void 0 ? void 0 : _a.call(timer); }
-    function stop() { active = false; for(const k of ['spot','liquidation'])closeExtra(k,false);extraNext.clear();oiNext=0;oiCursor=0;fundingNext=0;fundingOK=0;fundingError='';lastTickMono=null;generation++;volumes.clear();volumeAt=0;volumeNext=0;volumeError=''; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); closeBook(false); bookTarget.clear(); bookCheck=0; bookNext=0; for (const g of groups.values())
+    function stop() { active = false; for(const k of ['spot','liquidation'])closeExtra(k,false);extraNext.clear();oiNext=0;oiCursor=0;fundingNext=0;fundingOK=0;fundingError='';fundingCursor=0;lastTickMono=null;generation++;volumes.clear();volumeAt=0;volumeNext=0;volumeError=''; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); closeBook(false); bookTarget.clear(); bookCheck=0; bookNext=0; for (const g of groups.values())
         disconnect(g, false); groups.clear(); states.clear(); for (const v of venues)
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
