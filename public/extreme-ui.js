@@ -112,6 +112,12 @@
         if(marketView!=='realtime')return;
         const ag=edgeAuditInfo?.groups,rate=g=>g?.settled?fmt(100*g.correct/g.settled,1)+'%':'—';
         set(edgeNote,'价格活跃度筛选：30秒振幅≥0.20%，10秒振幅≥0.08%，10秒内有成交≥6秒、有价格变化≥3秒；不限净资金额。规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+(ag.activePrice?' / 活跃筛选 '+ag.activePrice.settled+'样本 '+rate(ag.activePrice)+'（持平 '+ag.activePrice.flat+'）':'')+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
+        const paired=edgeAuditInfo?.tenMinute;
+        if(paired){
+            const pct=(x,n)=>n?fmt(x*100/n,3)+'%':'—', row=(label,g)=>g?label+' '+g.settled+'组 · 1分钟净均值 '+pct(g.one.netSum,g.settled)+' / 10分钟 '+pct(g.ten.netSum,g.settled)+' · 10分钟止损 '+(g.settled?fmt(100*g.ten.stop/g.settled,1)+'%':'—'):'';
+            const all=paired.groups?.all;
+            set(edgeNote,edgeNote.textContent+' | V9.1 影子研究（仅历史汇总，非实时下单） · 启动 '+new Date(paired.startedAt).toLocaleString()+' · 等待结算 '+paired.pending+' · 无效 '+(all?.invalid??0)+' · '+row('全部配对',all)+' · '+row('低振幅/原模型较强',paired.groups?.lowStrong)+' · '+row('高振幅/原模型较强',paired.groups?.highStrong)+' · 缺盘口估算 '+(all?.bookMissing??0)+' · 假设费用/滑点及可用价差，非真实成交；重启清零');
+        }
         const ordered=shownLive.slice().sort((a,b)=>Number(!!b.row.edge.scenario)-Number(!!a.row.edge.scenario)||(b.row.edge.quality?.score??-1)-(a.row.edge.quality?.score??-1)||Number(b.row.edge.strength==='较强')-Number(a.row.edge.strength==='较强')||b.row.edge.weight-a.row.edge.weight||a.row.symbol.localeCompare(b.row.symbol));
         renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无符合价格活跃度且方向有效的实时观察。':'尚未收到有效观察，等待新鲜行情。');
     }
