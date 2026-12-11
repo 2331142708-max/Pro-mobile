@@ -186,7 +186,7 @@ function hf1Evaluate(s,e,end,config=HF1){
 }
 function newHF1Shadow(clock=Date.now){
     const make=()=>({n:0,wins:0,losses:0,flat:0,net:0,gross:0,cost:0,winSum:0,lossSum:0,peak:0,drawdown:0,streak:0,maxStreak:0,mfe:[0,0,0,0],mae:[0,0,0,0]});
-    const groups=Object.create(null),denials=Object.create(null),recent=[],denied=[],startedAt=clock();let seq=0,accepted=0,rejected=0,invalid=0,unfilled=0,filled=0;
+    const groups=Object.create(null),denials=Object.create(null),recent=[],denied=[],startedAt=clock();let seq=0,accepted=0,rejected=0,invalid=0,unfilled=0,filled=0,baselineInvalid=0;const deniedGroups=Object.create(null);
     const push=(a,r,n=48)=>{a.unshift(r);if(a.length>n)a.pop();};
     function stat(key,gross,cost,mfe,mae){
         const g=groups[key]||(groups[key]=make()),net=gross-cost;g.n++;g.gross+=gross;g.cost+=cost;g.net+=net;
@@ -201,6 +201,7 @@ function newHF1Shadow(clock=Date.now){
         if(s.hfDeniedKey===key&&now<(s.hfDeniedNext||0))return;
         s.hfDeniedKey=key;s.hfDeniedNext=now+60000;rejected++;
         for(const k of reasons)denials[k]=(denials[k]||0)+1;
+        for(const k of ['评分 '+h.score_group,'盘口 '+(h.orderbook_valid?'有效':'缺失'),'相对量 '+(h.rel_volume_30s===null?'未知':h.rel_volume_30s<.8?'<80%':h.rel_volume_30s<1?'80-100%':h.rel_volume_30s<1.5?'100-150%':'≥150%'),'急涨跌 '+(h.surge_flag?'是':'否'),'背离 '+(h.divergence_flag?'是':'否')])deniedGroups[k]=(deniedGroups[k]||0)+1;
         push(denied,{...row(h,now),invalid_reason:key,cooldown_hit:reasons.includes('冷却中')});
     }
     function finish(s,p,reason){
@@ -209,12 +210,35 @@ function newHF1Shadow(clock=Date.now){
         const d=p.d,gross=p.exitGross;r.result_60s=p.last===null?null:d*(p.last/p.entry-1);r.mfe=p.mfe;r.mae=p.mae;r.net_result=gross-r.total_cost;
         r.hit_target=p.hit==='target';r.hit_stop=p.hit==='stop';r.timeout=p.hit==='timeout';
         r.ambiguous=p.ambiguous; r.sim_entry_price=p.entry;
+        stat('固定60秒（同一模拟成交）',r.result_60s,r.total_cost,null,null);
         for(const k of ['HF1','评分 '+r.score_group,'盘口 有效','相对量 '+(r.rel_volume_30s>=1.5?'≥150%':r.rel_volume_30s>=1?'100-150%':'80-100%'),'急涨跌 否','背离 否'])stat(k,gross,r.total_cost,p.mfe,p.mae);
         if(r.hit_stop){s.hfStops=(s.hfStops||0)+1;if(s.hfStops>=2){s.hfCoolUntil=Math.max(s.hfCoolUntil||0,p.until+300000);s.hfStops=0;}}else s.hfStops=0;
         push(recent,r);s.hfPending=null;
     }
-    function abandon(s,reason='样本重置'){if(s.hfPending)finish(s,s.hfPending,reason);s.hfWasPass=false;s.hfDirection=null;}
+    function abandon(s,reason='样本重置'){if(s.hfPending)finish(s,s.hfPending,reason);if(s.hfBase){baselineInvalid++;s.hfBase=null;}s.hfWasPass=false;s.hfDirection=null;}
+    function baseline(s,h,now,end,continuous,fresh){
+        let p=s.hfBase;
+        if(p){
+            if(!continuous||s.gaps!==p.gaps||s.first!==p.first||now>p.until+3000){baselineInvalid++;s.hfBase=null;}
+            else if(end>=p.until){
+                const w=sum(s,p.start,p.until),tail=sum(s,p.until-2000,p.until);
+                if(!w.n||!tail.n||!w.first||!w.last||!fresh||!s.bins.get(p.start)?.[2])baselineInvalid++;
+                else{
+                    const ret=w.last/w.first-1;stat('随机时点与方向60秒',p.randomDirection*ret,p.cost,null,null);
+                    if(p.trend)stat('仅5分钟趋势60秒',p.trend*ret,p.cost,null,null);
+                }
+                s.hfBase=null;
+            }
+        }
+        if(!h||!h.orderbook_valid||!fresh||!continuous||s.hfBase||now<(s.hfBaseNext||0))return;
+        // Random offset and direction are fixed before any future trades. 5m trend is measured only from past bins.
+        let seed=(Math.floor(now/60000)>>>0)^2166136261;for(const c of s.symbol)seed=Math.imul(seed^c.charCodeAt(0),16777619)>>>0;
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        const start=Math.ceil(now/1000)*1000+(1+(seed%10))*1000,trendWindow=s.first<=end-300000?sum(s,end-300000,end):null;
+        s.hfBase={start,until:start+60000,first:s.first,gaps:s.gaps,randomDirection:((seed>>>12)&1)?1:-1,trend:trendWindow&&trendWindow.n>=20?Math.sign(trendWindow.ret):0,cost:h.total_cost};s.hfBaseNext=start+60000;
+    }
     function observe(s,h,now,end,continuous,fresh){
+        baseline(s,h,now,end,continuous,fresh);
         let p=s.hfPending;
         if(p){
             if(!continuous||s.gaps!==p.gaps||s.first!==p.first||now<p.r.timestamp||now>p.deadline+3000)finish(s,p,'行情断档或结算超时');
@@ -248,7 +272,7 @@ function newHF1Shadow(clock=Date.now){
         const was=s.hfWasPass,old=s.hfDirection;
         if(was&&(!h?.pass||h.direction!==old))s.hfCoolUntil=Math.max(s.hfCoolUntil||0,now+90000);
         if(h?.surge_flag&&!s.hfSurge)s.hfCoolUntil=Math.max(s.hfCoolUntil||0,now+60000);
-        s.hfSurge=!!h?.surge_flag;
+        if(h)s.hfSurge=!!h.surge_flag;
         s.hfWasPass=!!(h?.pass&&fresh&&continuous&&now>=(s.hfCoolUntil||0));s.hfDirection=s.hfWasPass?h.direction:null;
         if(!h||!fresh||!continuous)return;
         if(now<(s.hfCoolUntil||0)){reject(s,h,now,['冷却中',...h.reasons]);return;}
@@ -257,7 +281,7 @@ function newHF1Shadow(clock=Date.now){
         const r=row(h,now);accepted++;s.hfNext=now+60000;
         s.hfPending={r,d:h.direction==='up'?1:-1,limit:h.signal_price,entry:null,confirmAt:Math.ceil((now+HF1.delay)/1000)*1000,confirmed:false,deadline:now+75000,gaps:s.gaps,first:s.first,mfe:0,mae:0,last:null,lastAt:0,hit:null,ambiguous:false};
     }
-    function snapshot(){return {version:'v9-hf1-shadow',mode:'shadow',startedAt,accepted,rejected,invalid,unfilled,filled,denials:{...denials},recent:recent.slice(0,8),denied:denied.slice(0,8),groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,expectancy:g.n?g.net/g.n:null,netRR:g.losses&&g.wins?(g.winSum/g.wins)/(g.lossSum/g.losses):null}]))};}
+    function snapshot(){return {version:'v9-hf1-shadow',mode:'shadow',startedAt,accepted,rejected,invalid,unfilled,filled,denials:{...denials},deniedGroups:{...deniedGroups},baselineInvalid,recent:recent.slice(0,8),denied:denied.slice(0,8),groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,expectancy:g.n?g.net/g.n:null,netRR:g.losses&&g.wins?(g.winSum/g.wins)/(g.lossSum/g.losses):null}]))};}
     return {observe,abandon,snapshot};
 }
 
@@ -472,6 +496,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
       }
       // Fill spare slots with liquid pairs to avoid repeatedly closing/reopening an empty candidate stream.
       const existing=new Set(candidates.map(x=>x.s.symbol));
+      if(ready&&candidates.length<BOOK_LIMIT){for(const s of states.values())if(!existing.has(s.symbol)&&s.hfBookResearch&&s.tradeOnline&&!s.repair&&!s.resumePending){candidates.push({s,rank:10,volume:volumes.get(s.symbol)||0});existing.add(s.symbol);}}
       if(ready&&candidates.length<BOOK_LIMIT){for(const s of states.values())if(!existing.has(s.symbol)&&s.tradeOnline&&!s.repair&&!s.resumePending&&(volumes.get(s.symbol)||0)>0)candidates.push({s,rank:0,volume:volumes.get(s.symbol)});}
       candidates.sort((a,b)=>b.rank-a.rank||b.volume-a.volume||a.s.symbol.localeCompare(b.s.symbol));
       bookTarget=new Set(candidates.slice(0,BOOK_LIMIT).map(x=>x.s.symbol));
@@ -887,7 +912,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
              if(paper.state==='paused')observation={state:'paused',direction:paper.direction,reason:paper.reason};
              else if(s.pending&&paper.confirmationCount)observation={state:'review',direction:s.pending.direction,score:s.pending.score,count:s.pending.count,paused:!!paper.confirmationPaused,reason:paper.reason};
              else if(fresh&&!s.paper&&pf&&(pf.state==='book-candidate'||pf.state==='watch-candidate')&&now>=(s.cooldown||0))observation={state:'candidate',direction:pf.direction,score:pf.priority,reason:pf.state==='watch-candidate'?pf.reason:!bookTarget.has(s.symbol)?'等待盘口订阅名额':!qfresh?'等待新鲜盘口':paper.reason||'等待完整策略复核'};
-            const edge=marketEdge(s,now,end,fresh,qfresh);edgeAudit.observe(s,edge,now,end,continuous,fresh);const h=hf1Evaluate(s,edge,end);hf1.observe(s,h,now,end,continuous,fresh);
+            const edge=marketEdge(s,now,end,fresh,qfresh);edgeAudit.observe(s,edge,now,end,continuous,fresh);const h=hf1Evaluate(s,edge,end);s.hfBookResearch=!!(h&&edge.activity.pass&&h.fund_dir_consistency&&h.trades_30s>=20&&h.rel_volume_30s>=.8&&!h.divergence_flag&&!h.reverse_flag&&!h.surge_flag&&edge.weight>=.2);hf1.observe(s,h,now,end,continuous,fresh);
             symbols.push({ quoteVolume24h:volumes.has(s.symbol)?volumes.get(s.symbol):null, restPrice: backup ? backup.price : null, restPriceAt: backup ? backup.at : null, symbol: s.symbol, price: fresh ? s.price : null, mid: qfresh ? (s.book.bid + s.book.ask) / 2 : null, mark: markFresh ? s.mark : null, markAt: markFresh ? s.markTime : null, priceAt: fresh ? s.last : qfresh ? s.book.at : null, lastObservedPrice:s.price, lastObservedPriceAt:s.last, quoteUnit: s.unit, edge, observation, paper: fresh && qfresh ? paper : { state: 'waiting', reason: !timeOK ? '交易所校时未就绪' : !connected ? '成交流重连中' : s.repair ? '成交缺口补查中 · 暂不生成计划' : s.resumePending ? '等待首笔成交核对连续性' : delayed ? '成交传输延迟 · 历史资金仅观察' : !fresh ? '暂无新成交 · 不生成计划' : (bookTarget.has(s.symbol)?'候选盘口复核中 · 不生成计划':(s.preflight&&s.preflight.reason)||'等待资金和价格共振') }, listed: true, connected, fresh: !!fresh, bookFresh: !!qfresh, warmed:!!warmed, lastTradeAgeMs: age, feedLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.observedLag:null,publishLagMs:s.lagSeenLocal!==null&&localNow-s.lagSeenLocal<=5000?s.tradePublishLag??null:null, tradeFlow: { state: observed ? 'live' : windows.length ? 'historical' : 'waiting', ageMs: flowAt===null?null:Math.max(0,now-flowAt), at:flowAt, windows } });
         }
         const output = venues.map(v => { const xs = symbols.filter(x => states.get(x.symbol).venue === v.id), scanned = xs.filter(x => x.fresh).length, warmed = xs.filter(x => x.fresh && x.warmed).length; return { id: v.id, label: v.label, catalog: xs.length, excluded: v.excluded || 0, unknown: v.unknown || 0, scanned, warmed, online: scanned > 0, symbols: xs, error: v.error || null }; });
