@@ -75,8 +75,17 @@
         for(const label of ['观察价','模拟目标','模拟止损']){const cell=create('div','edge-cell'),key=create('small','',label),val=create('b');cell.append(key,val);prices.append(cell);fields.push({key,val});}
         const flow=create('div','edge-flow'),bars=[];
         for(const seconds of [10,30]){const label=create('div','edge-flow-label'),period=create('span','',seconds+'秒主动资金'),buy=create('span'),sell=create('span'),track=create('div','edge-track'),b=create('i'),s=create('i');buy.style.color='#16a34a';sell.style.color='#dc2626';label.append(period,buy,sell);track.append(b,s);flow.append(label,track);bars.push({buy,sell,b,s});}
-        const basis=create('div'),foot=create('div','edge-foot');body.append(headline,prices,flow,basis,foot);card.append(main,side,body);
-        return {card,fav,pin,quote,time,headline,fields,bars,basis,foot};
+        const basis=create('div'),research=create('div'),foot=create('div','edge-foot');research.style.cssText='border:1px solid rgba(128,128,128,.22);border-radius:8px;padding:7px 9px;margin:6px 0;font-size:12px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;min-height:5.5em';body.append(headline,prices,flow,basis,research,foot);card.append(main,side,body);
+        return {card,fav,pin,quote,time,headline,fields,bars,basis,research,foot};
+    }
+    function researchCardText(x,live){
+        const v=x.edge?.research;
+        if(!live)return '新增指标复核 · 历史或暂停\n当前数据不可用，不作实时确认';
+        if(!v||!Number.isFinite(v.at))return '新增指标复核 · 等待数据\n现货 / OI / 爆仓 / 资金费率 / 价差待更新';
+        const label=(k,yes,no)=>v[k]===true?yes:v[k]===false?no:'缺数据';
+        const count=['spotLink','oiRise','liquidationBuy','fundingPositive','basisPositive'].filter(k=>typeof v[k]==='boolean').length;
+        const p=x.paper,confirmed=x.fresh&&x.bookFresh&&p?.state==='active';
+        return '新增指标复核 · '+count+'/5有数据 · 仅模拟研究\n现货 '+label('spotLink','同向','未同向')+' · OI '+label('oiRise','增加','未增加')+' · 爆仓快照 '+label('liquidationBuy','BUY','SELL')+'\n资金费率 '+label('fundingPositive','正','非正')+' · 合约价差 '+label('basisPositive','高于现货','未高于现货')+'\n原模型状态：'+(confirmed?'已确认模拟观察（'+(p.direction===x.edge.direction?'同向':'不同向')+'）':'未确认模拟观察')+'；新增指标未验证';
     }
     function paintEdgeCard(f,r,now){
         const x=r.row,e=x.edge,sc=e.scenario,live=r.state==='live',up=e.direction==='up';
@@ -92,6 +101,7 @@
         [e.price,sc?.target,sc?.stop].forEach((v,i)=>{set(f.fields[i].key,labels[i]);set(f.fields[i].val,price(v));});
         [e.buy10,e.buy30].forEach((v,i)=>{const b=f.bars[i],ok=Number.isFinite(v)&&v>=0&&v<=1;set(b.buy,ok?'买 '+fmt(v*100,1)+'%':'买 —');set(b.sell,ok?'卖 '+fmt((1-v)*100,1)+'%':'卖 —');b.b.style.width=ok?v*100+'%':'0%';b.s.style.width=ok?(1-v)*100+'%':'0%';});
         set(f.basis,'30秒价格 '+fmt(e.ret30*100,3)+'% · 净主动资金 '+(Number.isFinite(e.net30)?(e.net30>=0?'+':'−')+amount(Math.abs(e.net30)):'—')+' '+(x.quoteUnit||'')+(e.activity?' · '+(live?'':'历史')+'振幅30秒 '+fmt(e.activity.range30*100,3)+'% / 10秒 '+fmt(e.activity.range10*100,3)+'% · 变价 '+e.activity.changeSeconds+'/10秒':''));
+        set(f.research,researchCardText(x,live));
         set(f.foot,live?(sc?'60秒观察'+(sc.bookChecked?' · 已复核盘口':' · 未复核盘口'):'暂无价格情景 · 仅方向观察')+reversed:(r.reason||'历史观察')+' · 不可作为当前价格计划');if(q&&live)set(f.foot,f.foot.textContent+' · '+(q.reasons?.length?q.reasons.join(' / '):'资金价格质量复核通过')+' · 规则分非胜率');
     }
     function renderEdgeCards(rows,now,emptyText){
