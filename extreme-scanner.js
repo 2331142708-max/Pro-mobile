@@ -247,6 +247,7 @@ function newHF1Shadow(clock=Date.now){
                     if(!fresh||!h?.pass||h.direction!==p.r.direction){finish(s,p,'延迟确认未通过');p=null;}
                     else{p.confirmed=true;p.cursor=Math.ceil(now/1000)*1000;p.fillUntil=p.cursor+10000;p.deadline=p.fillUntil+60000;}
                 }
+                if(p&&p.confirmed&&s.hfPending===p&&(!fresh||!h?.pass||h.direction!==p.r.direction||now<(s.hfCoolUntil||0))){finish(s,p,'限价等待期间条件失效');p=null;}
                 if(p&&p.confirmed&&s.hfPending===p){
                     for(;p.cursor<Math.min(end,p.fillUntil);p.cursor+=1000){const b=s.bins.get(p.cursor);if(!b||!b[2])continue;const hi=b[5]??b[4],lo=b[6]??b[4];
                         // Require trade-through; a touch does not establish queue execution.
