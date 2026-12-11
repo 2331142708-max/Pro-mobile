@@ -85,12 +85,30 @@ function edgeQuality(s,end,a,b,c,flow,d,bookImb,spread){
     return {score,grade:score>=85?'极强':score>=70?'较强':score>=55?'一般':'衰竭风险',reasons,accel,relativeVolume:rel,bookChecked:bookImb!==null};
 }
 
+// Extra fields are descriptive research strata, not trained entry rules.
+function supplementalCohorts(s,end,d){
+    const recent=(v,max)=>v&&Number.isFinite(v.at)&&v.at<=end&&end-v.at<=max;
+    const spot=s.researchSpot||[], latest=spot.filter(v=>recent(v,5000)).at(-1);
+    const base=spot.filter(v=>v.at<=end-60000&&v.at>=end-70000).at(-1);
+    const spotLink=latest&&base&&base.price>0 ? d*(latest.price/base.price-1)>0 : null;
+    const oi=s.researchOI, prev=oi?.previous;
+    const oiRise=recent(oi,180000)&&prev&&prev.at<oi.at&&oi.at-prev.at<=1800000&&prev.value>0 ? oi.value>prev.value:null;
+    const liq=s.researchLiq;
+    // Public feed is a sampled snapshot, no observed event is not evidence of zero liquidation.
+    const liquidationBuy=recent(liq,60000)?liq.side==='BUY':null;
+    const mark=s.researchMark;
+    const fundingPositive=recent(mark,4000)&&Number.isFinite(mark.rate)?mark.rate>0:null;
+    const basisPositive=latest&&Number.isFinite(s.price)&&s.price>0&&Number.isFinite(s.last)&&s.last<=end&&end-s.last<=5000?s.price>latest.price:null;
+    return {spotLink,oiRise,liquidationBuy,fundingPositive,basisPositive};
+}
+
 // Aggregate-only paired horizon study. No execution, recommendations or new directional output.
 function newTenMinuteAudit(clock=Date.now){
     const make=()=>({started:0,settled:0,invalid:0,bookMissing:0,earlyOpposite:0,earlyKnown:0,one:{netSum:0,positive:0,target:0,stop:0,timeout:0,correct:0},ten:{netSum:0,positive:0,target:0,stop:0,timeout:0,correct:0}});
     // Predeclared aggregate diagnostic cohorts, not independent trading systems.
     const baseFactors=['trend3','trend5','flow','volume','book','risk','score'];
-    const factors=[...baseFactors,'composite'];
+    const extraFactors=['spotLink','oiRise','liquidationBuy','fundingPositive','basisPositive'];
+    const factors=[...baseFactors,'composite',...extraFactors,'fullData'];
     const groups=Object.fromEntries(['all','lowRange','highRange','lowStrong','lowOther','highStrong','highOther',...factors.flatMap(k=>[k+'Yes',k+'No',k+'Unknown'])].map(k=>[k,make()]));
     function cohortKeys(s,edge,end){
         const d=edge.direction==='up'?1:-1, keys=[];
@@ -113,6 +131,9 @@ function newTenMinuteAudit(clock=Date.now){
         // Unknown inputs remain unknown and do not count as successful confirmations.
         const complete=baseFactors.every(k=>keys.includes(k+'Yes')||keys.includes(k+'No'));
         add('composite',complete?baseFactors.every(k=>keys.includes(k+'Yes')):null);
+        const extra=supplementalCohorts(s,end,d);
+        for(const k of extraFactors)add(k,extra[k]);
+        add('fullData',complete&&extraFactors.every(k=>extra[k]!==null));
         return keys;
     }
     const startedAt=clock(), invalidReasons=Object.create(null);
@@ -198,7 +219,7 @@ function newTenMinuteAudit(clock=Date.now){
         s.tenMinuteNext=start+600000;pending++;for(const k of keys)groups[k].started++;
     }
     function abandon(s){if(s.tenMinutePending)finish(s,'样本重置或合约移除');}
-    function snapshot(){return {model:'V9-PAIR-10M-COMPOSITE-RESEARCH-1',mode:'aggregate-only',compositeDefinition:'七项全部可用且同向/通过；任一项缺失归入未知；仅统计研究，不改变候选信号',factors:[...factors],startedAt,pending,waitingData,recovered,delayedEntry,relaxedEndpoint,entryWaitSeconds:entryWait/1000,settleGraceSeconds:settleGrace/1000,endpointLookbackSeconds:endpointLookback/1000,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
+    function snapshot(){return {model:'V9-PAIR-10M-COMPOSITE-RESEARCH-2',mode:'aggregate-only',extraDefinition:{spotLink:'现货60秒价格与原方向同向',oiRise:'最近两次低频OI采样增加，非固定10分钟',liquidationBuy:'60秒内最后一条公开爆仓快照为BUY，未收到事件为未知',fundingPositive:'当前资金费率为正',basisPositive:'合约成交价高于对应现货报价',fullData:'七项原始和五项新增字段均可用；不代表方向正确'},compositeDefinition:'七项全部可用且同向/通过；任一项缺失归入未知；仅统计研究，不改变候选信号',factors:[...factors],startedAt,pending,waitingData,recovered,delayedEntry,relaxedEndpoint,entryWaitSeconds:entryWait/1000,settleGraceSeconds:settleGrace/1000,endpointLookbackSeconds:endpointLookback/1000,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
     return {observe,abandon,snapshot};
 }
 
@@ -391,6 +412,60 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     const edgeAudit=newEdgeAudit(clock);
     const venues = [{ id: 'binance', label: '币安U本位 · 仅加密货币', rest: 'https://fapi.binance.com/fapi/v1/exchangeInfo', base: 'wss://fstream.binance.com', prefix: '' }];
     const states = new Map(), groups = new Map();
+    // Disabled unless explicitly enabled on a research deployment. No user/account/trading endpoints.
+    const extendedResearch=process.env.V9_EXTENDED_RESEARCH==='1';
+    let extraSockets=new Map(),extraNext=new Map(),oiNext=0,oiBusy=false,oiCursor=0;
+    function closeExtra(kind,retry=true){
+        const w=extraSockets.get(kind);extraSockets.delete(kind);extraNext.set(kind,retry?clock()+30000:Infinity);
+        for(const s of states.values()){if(kind==='spot')s.researchSpot=[];else s.researchLiq=null;}
+        try{w?.close();}catch{}
+    }
+    function connectExtra(kind,now){
+        if(extraSockets.has(kind)||now<(extraNext.get(kind)||0))return;
+        try{
+            const url=kind==='spot'?'wss://stream.binance.com:9443/ws/!miniTicker@arr':'wss://fstream.binance.com/market/ws/!forceOrder@arr';
+            const w=makeSocket(url);extraSockets.set(kind,w);
+            w.addEventListener('message',ev=>{
+                if(!active||extraSockets.get(kind)!==w||!clockReady())return;
+                try{
+                    const raw=JSON.parse(ev.data),data=raw.data||raw,t=exchangeNow();
+                    if(kind==='spot'&&Array.isArray(data)){
+                        for(const x of data){
+                            const s=states.get(x.s),price=Number(x.c),at=Number(x.E);
+                            if(!s||s.contractType!=='PERPETUAL'||!Number.isFinite(price)||price<=0||!Number.isFinite(at)||Math.abs(t-at)>4000)continue;
+                            const history=s.researchSpot||(s.researchSpot=[]),last=history.at(-1);
+                            if(last&&at<=last.at)continue;
+                            // Downsample to one observation per five seconds; preserve source event time.
+                            if(last&&Math.floor(at/5000)===Math.floor(last.at/5000))history[history.length-1]={price,at};else history.push({price,at});
+                            while(history.length>18||history[0].at<t-90000)history.shift();
+                        }
+                    }else if(kind==='liquidation'){
+                        for(const x of Array.isArray(data)?data:[data]){
+                            const o=x.o,s=states.get(o?.s),at=Number(o?.T),st=o?.st??x.st;
+                            if(!s||(st!=null&&+st!==1)||!['BUY','SELL'].includes(o?.S)||!Number.isFinite(at)||Math.abs(t-at)>4000||!(Number(o.z)>0))continue;
+                            if(!s.researchLiq||at>s.researchLiq.at)s.researchLiq={at,side:o.S};
+                        }
+                    }
+                }catch{}
+            });
+            const fail=()=>{if(extraSockets.get(kind)===w)closeExtra(kind);};
+            w.addEventListener('close',fail);w.addEventListener('error',fail);
+        }catch{closeExtra(kind);}
+    }
+    async function sampleOI(){
+        if(!active||oiBusy||!clockReady()||!states.size)return;
+        const rows=[...states.values()].filter(s=>s.contractType==='PERPETUAL');
+        if(!rows.length)return;
+        const s=rows[oiCursor++%rows.length],gen=generation;
+        oiBusy=true;let delay=2000;const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),4000);
+        try{
+            const res=await fetcher('https://fapi.binance.com/fapi/v1/openInterest?symbol='+encodeURIComponent(s.raw),{signal:ctrl.signal,cache:'no-store'});
+            if(!res.ok){if(res.status===429||res.status===418)delay=300000;throw Error('HTTP '+res.status);}
+            const x=await res.json(),at=Number(x.time),value=Number(x.openInterest);
+            if(!active||gen!==generation||states.get(s.symbol)!==s||x.symbol!==s.raw||!Number.isFinite(at)||Math.abs(exchangeNow()-at)>10000||!Number.isFinite(value)||value<=0)return;
+            if(!s.researchOI||at>s.researchOI.at)s.researchOI={at,value,previous:s.researchOI?{at:s.researchOI.at,value:s.researchOI.value}:null};
+        }catch{delay=Math.max(delay,10000);}finally{clearTimeout(timer);oiBusy=false;oiNext=clock()+delay;}
+    }
     // Independently compare Binance server time with the local clock. Never infer clock offset from delayed WebSocket messages.
     let sync = null, syncBusy = false, syncNext = 0, syncError = '正在校时', syncEpoch = 0;
     const mono = () => performance.now();
@@ -486,7 +561,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
       if(bookSocket&&bookTarget.size&&localNow-bookAt>(bookOpened?60000:15000))closeBook();
       if(bookSocket)applyBookTarget();else connectBook(localNow);
     }
-    const state = (v, x) => ({ symbol: v.prefix + x.symbol, raw: x.symbol, venue: v.id, unit: x.quoteAsset || 'USD', size: v.id === 'coin' ? +x.contractSize : 0, bins: new Map(), first: null, last: null, id: null, event: null, received: null, gaps: 0, book: null, mark: null, markTime: null, connectedAt: null, paper: null, pending: null, cooldown: 0, price: null, lag: null, lagSeenLocal: null, observedLag: null, tradeOnline: false, bookOnline: false, prune: 0, view: null, lastObserved: null, resumePending:true, repair:null, repairAfter:0, lastGapAt:null, bookUntil:0, auditActive:null });
+    const state = (v, x) => ({ symbol: v.prefix + x.symbol, raw: x.symbol, contractType:x.contractType, venue: v.id, unit: x.quoteAsset || 'USD', size: v.id === 'coin' ? +x.contractSize : 0, bins: new Map(), first: null, last: null, id: null, event: null, received: null, gaps: 0, book: null, mark: null, markTime: null, connectedAt: null, paper: null, pending: null, cooldown: 0, price: null, lag: null, lagSeenLocal: null, observedLag: null, tradeOnline: false, bookOnline: false, prune: 0, view: null, lastObserved: null, resumePending:true, repair:null, repairAfter:0, lastGapAt:null, bookUntil:0, auditActive:null });
     function reset(s) { edgeAudit.abandon(s); if(s.paper)s.invalidReason='成交序号或时间断档';s.bins.clear(); s.first = null; s.last = null; s.id = null; s.event = null; s.received = null; s.price = null; s.lag = null; s.paper = null; s.pending = null; s.view = null; s.prune = 0; s.connectedAt = null; s.resumePending=true; }
     function invalidate(g) { for (const s of g.members) {
         if (g.kind === 'trade') {
@@ -766,6 +841,8 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
                 if (s && (x.st==null||+x.st===1) && Number.isFinite(px) && px > 0 && Number.isFinite(at) && Math.abs(t - at) <= 4000 && at >= (s.markTime || 0)) {
                     s.mark = px;
                     s.markTime = at;
+                    const rate=x.r==null||String(x.r).trim()===''?null:Number(x.r);
+                    s.researchMark={at,rate:Number.isFinite(rate)?rate:null};
                 }
             }
         }
@@ -829,6 +906,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         if (!g.ws && now >= g.next)
             connect(g, now);
     } void repairTick(now); selectBooks(now);
+    if(extendedResearch&&states.size){connectExtra('spot',now);connectExtra('liquidation',now);if(now>=oiNext&&!oiBusy)void sampleOI();}
     if(now>=restNext&&!restBusy&&states.size&&(!markSocket||now-markAt>8000||![...states.values()].some(x=>x.markTime!==null&&exchangeNow(now)-x.markTime<=4000)))void refreshQuotes();
     if(now>=volumeNext&&!volumeBusy&&states.size)void refreshVolumes();
     if (!cache || now - computed >= 500) compute(now);
@@ -908,9 +986,9 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
     function snapshot() { const now = clock(); return cache && now - computed < 750 ? cache : compute(now); }
     function start() { var _a; if (active)
         return; active = true; nextCatalog = 0; markNext = 0; tick(); timer = setInterval(tick, 250); (_a = timer.unref) === null || _a === void 0 ? void 0 : _a.call(timer); }
-    function stop() { active = false; lastTickMono=null;generation++;volumes.clear();volumeAt=0;volumeNext=0;volumeError=''; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); closeBook(false); bookTarget.clear(); bookCheck=0; bookNext=0; for (const g of groups.values())
+    function stop() { active = false; for(const k of ['spot','liquidation'])closeExtra(k,false);extraNext.clear();oiNext=0;oiCursor=0;lastTickMono=null;generation++;volumes.clear();volumeAt=0;volumeNext=0;volumeError=''; syncEpoch++; sync=null;syncBusy=false;syncNext=0; quotes.clear(); restAt=0; restError=""; restNext=0; clearInterval(timer); closeMark(false); closeBook(false); bookTarget.clear(); bookCheck=0; bookNext=0; for (const g of groups.values())
         disconnect(g, false); groups.clear(); states.clear(); for (const v of venues)
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
 }
-module.exports = { marketEdge, edgeQuality, newEdgeAudit, createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger, feedLagReport, tradeBatches };
+module.exports = { supplementalCohorts, marketEdge, edgeQuality, newEdgeAudit, createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger, feedLagReport, tradeBatches };
