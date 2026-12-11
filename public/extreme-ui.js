@@ -112,8 +112,11 @@
         const out=[];
         out.push('候选研究 '+h.accepted+' · 否决 '+h.rejected+' · 模拟成交 '+h.filled+' · 未成交 '+h.unfilled+' · 无效 '+h.invalid);
         if(g?.n){out.push('完成 '+g.n+' · 净期望 '+fmt(g.expectancy*100,4)+'%/样本 · 成本后盈亏比 '+fmt(g.netRR,2)+' · 连亏 '+g.maxStreak+' · 累计单位名义收益回撤 '+fmt(g.drawdown*100,3)+'个百分点');out.push('MFE / MAE 区间（<0.1%、0.1-0.3%、0.3-0.6%、≥0.6%）：'+g.mfe.join('/')+' / '+g.mae.join('/'));}else out.push('尚无已结算HF1样本');
+        for(const [key,v] of Object.entries(h.groups||{}))if(key!=='HF1')out.push(key+'：'+v.n+'样本 · 净期望 '+fmt(v.expectancy===null?NaN:v.expectancy*100,4)+'%');
+        out.push('基线口径：固定60秒为同一模拟成交；随机时点及5分钟趋势为有盘口的独立机会样本，非完全配对。基线无效 '+(h.baselineInvalid||0));
         if(ag?.all)out.push('旧模型对照（方向正确率，非成本后）：'+ag.all.settled+'样本 '+(ag.all.settled?fmt(100*ag.all.correct/ag.all.settled,1)+'%':'—'));
         out.push('否决原因：'+(Object.entries(h.denials||{}).sort((a,b)=>b[1]-a[1]).slice(0,10).map(([k,v])=>k+' '+v).join(' / ')||'暂无'));
+        out.push('否决分组：'+(Object.entries(h.deniedGroups||{}).map(([k,v])=>k+' '+v).join(' / ')||'暂无'));
         for(const r of (h.denied||[]).slice(0,5))out.push('否决记录 · '+r.symbol+' · '+r.invalid_reason);
         for(const r of (h.recent||[]).slice(0,5))out.push('已结束研究 · '+r.symbol+' · '+(r.invalid_reason||('净结果 '+fmt(r.net_result*100,3)+'%')));
         edgeEmpty.style.whiteSpace='pre-line';set(edgeEmpty,out.join('\n\n'));if(!edgeEmpty.isConnected)edgeList.append(edgeEmpty);
@@ -121,6 +124,7 @@
 
     function drawEdge(ok){
         if(hf1Info?.mode==='shadow'){drawHF1(ok);return;}
+        if(!hf1Info){edgeRecords.clear();for(const f of edgeCards.values())f.card.remove();edgeCards.clear();set(edgeTitle,'HF1 影子盘 · 等待后台版本');set($('realtimeNum'),'—');if(marketView==='realtime'){set($('resultsCount'),'等待影子盘');set(edgeNote,'仅记录/未验证 · 后台数据尚未接入');set(edgeEmpty,'等待HF1统计，不显示旧版方向或价格计划。');if(!edgeEmpty.isConnected)edgeList.append(edgeEmpty);}return;}
         const now=performance.now(),view=reconcileEdge(edgeRecords,[...data.values()],ok,now,last);
         set(edgeTitle,ok?'实时多空优势 · 实时 '+view.live.length+'只 · 暂停/历史 '+view.history.length+'只':'实时多空优势 · 数据待更新 · 保留 '+view.history.length+'条');
         const count=$('realtimeNum');if(count)set(count,ok?String(view.live.length):'—');
