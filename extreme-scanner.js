@@ -89,7 +89,8 @@ function edgeQuality(s,end,a,b,c,flow,d,bookImb,spread){
 function newTenMinuteAudit(clock=Date.now){
     const make=()=>({started:0,settled:0,invalid:0,bookMissing:0,earlyOpposite:0,earlyKnown:0,one:{netSum:0,positive:0,target:0,stop:0,timeout:0,correct:0},ten:{netSum:0,positive:0,target:0,stop:0,timeout:0,correct:0}});
     // Predeclared aggregate diagnostic cohorts, not independent trading systems.
-    const factors=['trend3','trend5','flow','volume','book','risk','score'];
+    const baseFactors=['trend3','trend5','flow','volume','book','risk','score'];
+    const factors=[...baseFactors,'composite'];
     const groups=Object.fromEntries(['all','lowRange','highRange','lowStrong','lowOther','highStrong','highOther',...factors.flatMap(k=>[k+'Yes',k+'No',k+'Unknown'])].map(k=>[k,make()]));
     function cohortKeys(s,edge,end){
         const d=edge.direction==='up'?1:-1, keys=[];
@@ -108,6 +109,10 @@ function newTenMinuteAudit(clock=Date.now){
         const reasons=edge.quality.reasons;
         add('risk',Array.isArray(reasons)?!reasons.some(x=>['资金价格背离','短窗反向','急涨跌后谨慎','资金减速'].includes(x)):null);
         add('score',Number.isFinite(edge.quality.score)?edge.quality.score>=70:null);
+        // Strict complete-case diagnostic only; never changes the live candidate or signal cadence.
+        // Unknown inputs remain unknown and do not count as successful confirmations.
+        const complete=baseFactors.every(k=>keys.includes(k+'Yes')||keys.includes(k+'No'));
+        add('composite',complete?baseFactors.every(k=>keys.includes(k+'Yes')):null);
         return keys;
     }
     const startedAt=clock(), invalidReasons=Object.create(null);
@@ -193,7 +198,7 @@ function newTenMinuteAudit(clock=Date.now){
         s.tenMinuteNext=start+600000;pending++;for(const k of keys)groups[k].started++;
     }
     function abandon(s){if(s.tenMinutePending)finish(s,'样本重置或合约移除');}
-    function snapshot(){return {model:'V9-PAIR-10M-SHADOW-3',mode:'aggregate-only',factors:[...factors],startedAt,pending,waitingData,recovered,delayedEntry,relaxedEndpoint,entryWaitSeconds:entryWait/1000,settleGraceSeconds:settleGrace/1000,endpointLookbackSeconds:endpointLookback/1000,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
+    function snapshot(){return {model:'V9-PAIR-10M-COMPOSITE-RESEARCH-1',mode:'aggregate-only',compositeDefinition:'七项全部可用且同向/通过；任一项缺失归入未知；仅统计研究，不改变候选信号',factors:[...factors],startedAt,pending,waitingData,recovered,delayedEntry,relaxedEndpoint,entryWaitSeconds:entryWait/1000,settleGraceSeconds:settleGrace/1000,endpointLookbackSeconds:endpointLookback/1000,rangeSplit,fee,assumedSlippage,targetDistance,stopDistance,invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,g])=>[k,{...g,one:{...g.one},ten:{...g.ten}}]))};}
     return {observe,abandon,snapshot};
 }
 
