@@ -1936,7 +1936,7 @@ const server=http.createServer((req,res)=>{
     return url.pathname==='/hft60'?reply(res,200,hft60Page,MIME['.html']):reply(res,200,hft60.snapshot());
   }
   if(url.pathname==='/api/pro2/mtf-confirmation'){
-    if(!isAdmin(currentUser(req)))return reply(res,403,{error:'仅管理员模拟研究'});
+    if(!currentUser(req))return reply(res,401,{error:'请先登录'});
     const symbol=(url.searchParams.get('symbol')||'').toUpperCase(),period=url.searchParams.get('period')||'15m';
     if(!/^[A-Z0-9]{3,30}$/.test(symbol)||!['5m','15m'].includes(period))return reply(res,400,{error:'合约或周期不支持'});
     const snap=extremeScanner.snapshot();
