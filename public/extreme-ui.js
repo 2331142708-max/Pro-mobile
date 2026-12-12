@@ -66,9 +66,9 @@
         return {live,history:history.slice(0,EDGE_HISTORY_LIMIT-live.length)};
     }
     const edgeCards=new Map(),edgeEmpty=create('div','edge-empty');
-    const mtfReviews=new Map();let mtfRequestBusy=false,reviewedOnly=false,mtfNextRequest=0;
+    const mtfReviews=new Map(),mtfCandidates=new Map();let mtfRequestBusy=false,reviewedOnly=false,mtfNextRequest=0;
     const mtfToggle=create('button','','仅看已完成数据复核');mtfToggle.type='button';mtfToggle.setAttribute('aria-pressed','false');mtfToggle.style.cssText='margin:6px 12px;padding:7px 10px;border:1px solid #8885;border-radius:6px;background:transparent;color:inherit;font:inherit';
-    const mtfHint=create('p','','当前观察卡片自动轮询15m/1H/4H已收盘K线，共享服务端缓存；排队自动重试。数据完整度不是交易评分。');
+    const mtfHint=create('p','','历史复核独立于秒级行情，近期观察自动排队读取15m/1H/4H已收盘K线；数据完整度不是交易评分。');
     edgeList.before(mtfToggle,mtfHint);
     function currentReview(symbol){
         const item=mtfReviews.get(symbol);if(!item||item.state!=='done')return null;
@@ -80,24 +80,33 @@
     mtfToggle.addEventListener('click',()=>{reviewedOnly=!reviewedOnly;mtfToggle.setAttribute('aria-pressed',String(reviewedOnly));set(mtfToggle,reviewedOnly?'已开启：仅看数据已复核（点此关闭）':'仅看已完成数据复核');queue();});
     function paintMtf(f,symbol,live){
         const item=mtfReviews.get(symbol),valid=currentReview(symbol);
-        const trend=live&&valid?.value.checks?.hour===true?valid.value.historicalTrend:null;
+        const trend=valid?.value.checks?.hour===true?valid.value.historicalTrend:null;
         const label=trend==='up'?'偏多':trend==='down'?'偏空':trend==='neutral'?'中性':'待确认';
         set(f.mtfTrend,'1H历史趋势：'+label+'（非入场信号）');f.mtfTrend.style.color=trend==='up'?'#16834b':trend==='down'?'#cf414b':'inherit';
-        if(!live){set(f.mtfText,'历史或暂停 · 不作当前复核');return;}
-        if(item?.state==='pending'){set(f.mtfText,'正在读取已收盘K线…');return;}
-        if(item?.state==='queued'){set(f.mtfText,'自动排队 · 无需手动操作');return;}
-        if(item?.state==='error'){set(f.mtfText,'采集暂未成功 · 自动重试：'+item.error);return;}
-        if(!valid){set(f.mtfText,item?'历史复核已过期，等待自动更新。':'等待自动读取15m与1H/4H数据。');return;}
+        const prefix=live?'':'历史卡片 · 非当前信号\n';
+        if(item?.state==='pending'){set(f.mtfText,prefix+'正在读取已收盘K线…');return;}
+        if(item?.state==='queued'){set(f.mtfText,prefix+'自动排队 · 无需手动操作');return;}
+        if(item?.state==='error'){set(f.mtfText,prefix+'采集暂未成功 · 自动重试：'+item.error);return;}
+        if(!valid){set(f.mtfText,prefix+(item?'历史复核已过期，等待自动更新。':mtfCandidates.has(symbol)?'已进入历史复核队列 · 无需手动操作':'等待近期观察加入队列'));return;}
         const x=valid.value,c=x.checks||{},v=x.values||{};
         const labels={hour:'1H EMA趋势',four:'4H辅助条件',trend:'Supertrend',momentum:'RSI',macd:'MACD',volatility:'布林带/ATR',volumeVWAP:'成交量/VWAP',flowSame:'主动成交辅助'};
         const count=Object.keys(labels).filter(k=>c[k]===true).length;
-        set(f.mtfText,'已收盘历史复核 · '+x.period+' · '+new Date(x.closedAt).toLocaleString('zh-CN',{hour12:false})+'\n数据完整度 '+Math.round(count/8*100)+'/100 · '+count+'/8（非交易强度）\n'+Object.entries(labels).map(([k,label])=>label+'：'+(c[k]===true?'已计算':'缺失')).join(' · ')+'\nRSI '+fmt(v.rsi,2)+' · ATR '+price(v.atr)+' · 量比 '+fmt(v.volume,2)+'\n新闻/节假日/背离未验证；仅研究，不用于实时方向合并。');
+        set(f.mtfText,prefix+'已收盘历史复核 · '+x.period+' · '+new Date(x.closedAt).toLocaleString('zh-CN',{hour12:false})+'\n数据完整度 '+Math.round(count/8*100)+'/100 · '+count+'/8（非交易强度）\n'+Object.entries(labels).map(([k,label])=>label+'：'+(c[k]===true?'已计算':'缺失')).join(' · ')+'\nRSI '+fmt(v.rsi,2)+' · ATR '+price(v.atr)+' · 量比 '+fmt(v.volume,2)+'\n新闻/节假日/背离未验证；仅研究，不用于实时方向合并。');
     }
-    function autoMtf(rows){
+    function rememberMtf(rows,now=Date.now()){
+        for(const r of rows){
+            const symbol=r.row.symbol;
+            if(typeof symbol!=='string'||!/^\p{L}[\p{L}0-9]{2,29}$/u.test(symbol)&&! /^[0-9][\p{L}0-9]{2,29}$/u.test(symbol))continue;
+            if(r.state==='live'||!mtfCandidates.has(symbol))mtfCandidates.set(symbol,now);
+        }
+        for(const [symbol,seen] of mtfCandidates)if(now-seen>180000)mtfCandidates.delete(symbol);
+        while(mtfCandidates.size>24)mtfCandidates.delete(mtfCandidates.keys().next().value);
+    }
+    function autoMtf(){
         const now=Date.now();if(mtfRequestBusy||now<mtfNextRequest||!visible()||marketView!=='realtime')return;
-        const eligible=rows.filter(r=>r.state==='live'&&r.row.fresh&&/^[A-Z0-9]{3,30}$/.test(r.row.symbol)&&!currentReview(r.row.symbol)&&(mtfReviews.get(r.row.symbol)?.nextAt||0)<=now);
-        eligible.sort((a,b)=>(mtfReviews.get(a.row.symbol)?.attemptAt||0)-(mtfReviews.get(b.row.symbol)?.attemptAt||0));
-        if(eligible.length)void requestMtf(eligible[0].row.symbol);
+        const eligible=[...mtfCandidates].filter(([symbol,seen])=>now-seen<=180000&&!currentReview(symbol)&&(mtfReviews.get(symbol)?.nextAt||0)<=now);
+        eligible.sort((a,b)=>(mtfReviews.get(a[0])?.attemptAt||0)-(mtfReviews.get(b[0])?.attemptAt||0)||a[1]-b[1]);
+        if(eligible.length)void requestMtf(eligible[0][0]);
     }
     async function requestMtf(symbol){
         if(mtfRequestBusy)return;mtfRequestBusy=true;const attemptAt=Date.now();mtfReviews.set(symbol,{state:'pending',attemptAt});queue();
@@ -176,7 +185,7 @@
         const shownLive=view.live.filter(matches).filter(r=>!reviewedOnly||dataReviewed(r)),shownHistory=reviewedOnly?[]:view.history.filter(matches);
         if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
         if(marketView!=='realtime')return;
-        if(ok)autoMtf(view.live.filter(matches));
+        rememberMtf([...view.history.filter(matches),...view.live.filter(matches)]);autoMtf();
         const ag=edgeAuditInfo?.groups,rate=g=>g?.settled?fmt(100*g.correct/g.settled,1)+'%':'—';
         set(edgeNote,'价格活跃度筛选：30秒振幅≥0.20%，10秒振幅≥0.08%，10秒内有成交≥6秒、有价格变化≥3秒；不限净资金额。规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+(ag.activePrice?' / 活跃筛选 '+ag.activePrice.settled+'样本 '+rate(ag.activePrice)+'（持平 '+ag.activePrice.flat+'）':'')+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
         const rg=edgeAuditInfo?.groups;const metric=(v,n)=>n?fmt(v*100/n,3)+'%':'—';const riskLabels={activePrice:'原活跃模型（基准）',bookKnown:'盘口有复核且有原情景',bookUnknown:'盘口或原情景不足',rangeTight:'原止损距离小于30秒振幅',rangeNotTight:'原止损距离不小于30秒振幅',rangeUnknown:'止损/振幅关系未知',riskFlag:'存在衰竭、反向或数据风险标记',riskNoFlag:'未见上述风险标记（非确认）'};set(riskText,['保留原模型内部情景，停止显示实时止盈止损。下列为重启后历史对照，分组可重叠；无自动交易。','净方向变化按60秒终点减假设成本计算，不是止盈止损策略实际收益。MFE/MAE是完整60秒窗口最大有利/不利变化；盘口缺失时成本未含价差。',...Object.entries(riskLabels).map(([k,label])=>{const g=rg?.[k];if(!g)return label+'：等待样本';return label+'：已结算 '+g.settled+' / 无效 '+g.invalid+' · 原情景 '+g.scenarioCount+' · 止盈 '+g.target+' / 止损 '+g.stop+' / 同秒不明 '+g.ambiguous+' / 超时 '+g.timeout+' · 止损占比 '+(g.scenarioCount?fmt(100*g.stop/g.scenarioCount,1)+'%':'—')+' · MFE '+metric(g.mfeSum,g.excursionCount)+' / MAE '+metric(g.maeSum,g.excursionCount)+' · 终点净方向变化 '+metric(g.horizonNetSum,g.excursionCount);})].join('\n\n'));
@@ -326,6 +335,7 @@
     let previousUsable=false,lastStalePaint=0;
     function tick(){const showing=visible();if(showing!==wasVisible){wasVisible=showing;visibilityEpoch++;foregroundReady=false;previousUsable=false;nextPoll=0;if(!showing)close();notify();queue();}if(!showing)return;void poll();const ok=usable();if(ok!==previousUsable){previousUsable=ok;notify();queue();}else if(!ok&&performance.now()-lastStalePaint>=1000){lastStalePaint=performance.now();queue();}}
     setInterval(tick,250);
+    setInterval(()=>{if(visible()&&marketView==='realtime'){autoMtf();queue();}},2000);
     document.addEventListener('visibilitychange',()=>{if(visible()){nextPoll=0;}tick();});
     window.addEventListener('online',()=>{nextPoll=0;tick();});
     window.addEventListener('pagehide',()=>{foregroundReady=false;wasVisible=false;visibilityEpoch++;close();});
