@@ -1,0 +1,5 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),{edgeRiskDiagnostics}=require('./extreme-scanner');
+test('missing research data is unknown rather than a pass',()=>{const r=edgeRiskDiagnostics({quality:{reasons:[]}});assert.equal(r.tight,null);assert.equal(r.book,false);assert.ok(r.keys.includes('rangeUnknown'));});
+test('legacy stop narrower than recent range is diagnosed, not changed',()=>{const edge={scenario:{riskPct:.15,bookChecked:true},activity:{range30:.00216},quality:{bookChecked:true,reasons:['资金减速']},spread:.0001};const before=JSON.stringify(edge),r=edgeRiskDiagnostics(edge);assert.equal(r.tight,true);assert.equal(r.book,true);assert.equal(r.adverse,true);assert.ok(r.keys.includes('rangeTight'));assert.equal(JSON.stringify(edge),before);});
+test('wider stop does not imply a confirmed trade',()=>{const r=edgeRiskDiagnostics({scenario:{riskPct:.5,bookChecked:true},activity:{range30:.002},quality:{bookChecked:true,reasons:[]},spread:.0001});assert.equal(r.tight,false);assert.ok(r.keys.includes('rangeNotTight'));assert.ok(r.keys.includes('riskNoFlag'));assert.equal(r.confirmed,undefined);});
