@@ -1946,13 +1946,13 @@ const server=http.createServer((req,res)=>{
     if(mtfBusy||Date.now()<mtfNext)return reply(res,429,{error:'研究接口限速，请稍后重新检查'});
     mtfBusy=true;mtfNext=Date.now()+15000;
     (async()=>{try{
-      const t=await json(BINANCE+'/fapi/v1/time',6000),now=Number(t.serverTime);
+      const t=await json(BINANCE+'/fapi/v1/time',6000),now=Number(t.serverTime),localAt=Date.now();
       if(!Number.isFinite(now)||Math.abs(Date.now()-now)>5000)throw Error('交易所时间未校验');
       const load=p=>json(BINANCE+'/fapi/v1/klines?symbol='+encodeURIComponent(symbol)+'&interval='+p+'&limit='+ (p==='5m'?320:150),8000);
       // Serial requests limit additional network load on the existing service.
       const main=await load(period),hour=await load('1h'),four=await load('4h');
       let funding=null;try{funding=await json(BINANCE+'/fapi/v1/premiumIndex?symbol='+encodeURIComponent(symbol),4000)}catch{}
-      const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:Number(t.serverTime),funding});
+      const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding});
       if(Date.now()-now>45000)throw Error('采集耗时过长，结果不展示');
       mtfCache.set(key,{at:Date.now(),value});if(mtfCache.size>32)mtfCache.delete(mtfCache.keys().next().value);
       return reply(res,200,value);
