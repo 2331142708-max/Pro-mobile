@@ -96,11 +96,12 @@
     function rememberMtf(rows,now=Date.now()){
         for(const r of rows){
             const symbol=r.row.symbol;
-            if(typeof symbol!=='string'||!/^\p{L}[\p{L}0-9]{2,29}$/u.test(symbol)&&! /^[0-9][\p{L}0-9]{2,29}$/u.test(symbol))continue;
-            if(r.state==='live'||!mtfCandidates.has(symbol))mtfCandidates.set(symbol,now);
+            if(typeof symbol!=='string'||! /^[\p{L}0-9]{3,30}$/u.test(symbol)||!Number.isFinite(r.seen))continue;
+            const age=Math.max(0,performance.now()-r.seen);if(age>180000)continue;
+            mtfCandidates.set(symbol,Math.max(mtfCandidates.get(symbol)||0,now-age));
         }
         for(const [symbol,seen] of mtfCandidates)if(now-seen>180000)mtfCandidates.delete(symbol);
-        while(mtfCandidates.size>24)mtfCandidates.delete(mtfCandidates.keys().next().value);
+        if(mtfCandidates.size>24){const oldest=[...mtfCandidates].sort((a,b)=>a[1]-b[1]);for(const [symbol] of oldest.slice(0,mtfCandidates.size-24))mtfCandidates.delete(symbol);}
     }
     function autoMtf(){
         const now=Date.now();if(mtfRequestBusy||now<mtfNextRequest||!visible()||marketView!=='realtime')return;
