@@ -1921,6 +1921,11 @@ function fullMarketSnapshot(core,now=Date.now(),compact=false){
 
 let lastPageHealthLog=0;
 const mtfCache=new Map();let mtfBusy=false,mtfNext=0;
+function mtfDataOnly(x,age){
+  const c=x.checks||{},v=x.values||{},finite=k=>Number.isFinite(v[k]);
+  const checks={hour:finite('ema20')&&finite('ema50'),four:typeof c.four==='boolean',trend:typeof c.trend==='boolean',momentum:finite('rsi'),macd:finite('macd')&&finite('hist'),volatility:finite('atr')&&finite('bbWidth')&&finite('bbMedian'),volumeVWAP:finite('volume')&&finite('vwap'),flowSame:finite('flow')};
+  return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
+}
 const server=http.createServer((req,res)=>{
   let url;try{url=new URL(req.url,'http://localhost')}catch{return reply(res,400,{error:'无效请求'})}
   if(!accessGate(req,res,url))return;
@@ -1941,9 +1946,15 @@ const server=http.createServer((req,res)=>{
     if(!/^[A-Z0-9]{3,30}$/.test(symbol)||!['5m','15m'].includes(period))return reply(res,400,{error:'合约或周期不支持'});
     const snap=extremeScanner.snapshot();
     if(!snap.venues?.some(v=>v.id==='binance'&&v.symbols?.some(x=>x.symbol===symbol)))return reply(res,404,{error:'不在已确认币安加密合约目录'});
-    const key=symbol+':'+period,old=mtfCache.get(key);
-    if(old&&Date.now()-old.at<30000)return reply(res,200,old.value);
-    if(mtfBusy||Date.now()<mtfNext)return reply(res,429,{error:'研究接口限速，请稍后重新检查'});
+    const key=symbol+':'+period,old=mtfCache.get(key),auto=url.searchParams.get('auto')==='1',step=period==='5m'?300000:900000;
+    const age=old?Date.now()-old.at:Infinity;
+    if(old&&age>=0&&Number.isFinite(old.value.asOf)&&Number.isFinite(old.value.closedAt)&&old.value.asOf-old.value.closedAt+age+30000<step){
+      return reply(res,200,auto?mtfDataOnly(old.value,age):old.value);
+    }
+    if(mtfBusy||Date.now()<mtfNext){
+      const retryMs=mtfBusy?5000:Math.max(1000,mtfNext-Date.now());
+      return reply(res,auto?202:429,{state:'queued',retryMs,error:'研究接口排队中'});
+    }
     mtfBusy=true;mtfNext=Date.now()+15000;
     (async()=>{try{
       const t=await json(BINANCE+'/fapi/v1/time',6000),now=Number(t.serverTime),localAt=Date.now();
@@ -1955,8 +1966,8 @@ const server=http.createServer((req,res)=>{
       const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding});
       if(Date.now()-now>45000)throw Error('采集耗时过长，结果不展示');
       mtfCache.set(key,{at:Date.now(),value});if(mtfCache.size>32)mtfCache.delete(mtfCache.keys().next().value);
-      return reply(res,200,value);
-    }catch(e){return reply(res,503,{error:String(e.message||e).slice(0,160)})}finally{mtfBusy=false;mtfNext=Date.now()+15000;}})();
+      return reply(res,200,auto?mtfDataOnly(value,0):value);
+    }catch(e){const message=String(e.message||e).slice(0,160);if(/HTTP (429|418)/.test(message))mtfNext=Date.now()+300000;return reply(res,503,{error:message,retryMs:Math.max(30000,mtfNext-Date.now())})}finally{mtfBusy=false;mtfNext=Math.max(mtfNext,Date.now()+15000);}})();
     return;
   }
   if(url.pathname==='/api/pro2/signal-lab'){
