@@ -73,10 +73,10 @@
     function currentReview(symbol){
         const item=mtfReviews.get(symbol);if(!item||item.state!=='done')return null;
         const x=item.value,periodMs=x.period==='5m'?300000:900000;
-        if(!Number.isFinite(x.closedAt)||!Number.isFinite(x.asOf)||!Number.isFinite(item.receivedAt)||Date.now()-item.receivedAt>periodMs||x.closedAt> x.asOf||x.asOf-x.closedAt>=periodMs)return null;
+        const elapsed=Date.now()-item.receivedAt;if(!Number.isFinite(x.closedAt)||!Number.isFinite(x.asOf)||!Number.isFinite(item.receivedAt)||elapsed<0||x.closedAt>x.asOf||x.asOf-x.closedAt+elapsed+30000>=periodMs)return null;
         return item;
     }
-    function dataReviewed(r){return r.state==='live'&&r.row.fresh===true&&r.row.bookFresh===true&&!!currentReview(r.row.symbol);}
+    function dataReviewed(r){const c=currentReview(r.row.symbol)?.value.checks;return r.state==='live'&&r.row.fresh===true&&r.row.bookFresh===true&&!!c&&['hour','four','trend','momentum','macd','volatility','volumeVWAP','flowSame'].every(k=>typeof c[k]==='boolean');}
     mtfToggle.addEventListener('click',()=>{reviewedOnly=!reviewedOnly;mtfToggle.setAttribute('aria-pressed',String(reviewedOnly));set(mtfToggle,reviewedOnly?'已开启：仅看数据已复核（点此关闭）':'仅看已完成数据复核');queue();});
     function paintMtf(f,symbol,live){
         const item=mtfReviews.get(symbol),valid=currentReview(symbol);
