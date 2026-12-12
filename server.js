@@ -1944,7 +1944,7 @@ const server=http.createServer((req,res)=>{
   if(url.pathname==='/api/pro2/mtf-confirmation'){
     if(!currentUser(req))return reply(res,401,{error:'请先登录'});
     const symbol=(url.searchParams.get('symbol')||'').toUpperCase(),period=url.searchParams.get('period')||'15m';
-    if(!/^[A-Z0-9]{3,30}$/.test(symbol)||!['5m','15m'].includes(period))return reply(res,400,{error:'合约或周期不支持'});
+    if(!/^[\p{L}0-9]{3,30}$/u.test(symbol)||!['5m','15m'].includes(period))return reply(res,400,{error:'合约或周期不支持'});
     const snap=extremeScanner.snapshot();
     if(!snap.venues?.some(v=>v.id==='binance'&&v.symbols?.some(x=>x.symbol===symbol)))return reply(res,404,{error:'不在已确认币安加密合约目录'});
     const key=symbol+':'+period,old=mtfCache.get(key),auto=url.searchParams.get('auto')==='1',step=period==='5m'?300000:900000;
@@ -1956,19 +1956,19 @@ const server=http.createServer((req,res)=>{
       const retryMs=mtfBusy?5000:Math.max(1000,mtfNext-Date.now());
       return reply(res,auto?202:429,{state:'queued',retryMs,error:'研究接口排队中'});
     }
-    mtfBusy=true;mtfNext=Date.now()+15000;
+    mtfBusy=true;mtfNext=Date.now()+15000;const started=Date.now();let stage='time';
     (async()=>{try{
       const t=await json(BINANCE+'/fapi/v1/time',6000),now=Number(t.serverTime),localAt=Date.now();
       if(!Number.isFinite(now)||Math.abs(Date.now()-now)>5000)throw Error('交易所时间未校验');
       const load=p=>json(BINANCE+'/fapi/v1/klines?symbol='+encodeURIComponent(symbol)+'&interval='+p+'&limit='+ (p==='5m'?320:150),8000);
       // Serial requests limit additional network load on the existing service.
-      const main=await load(period),hour=await load('1h'),four=await load('4h');
-      let funding=null;try{funding=await json(BINANCE+'/fapi/v1/premiumIndex?symbol='+encodeURIComponent(symbol),4000)}catch{}
-      const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding});
+      stage=period;const main=await load(period);stage='1h';const hour=await load('1h');stage='4h';const four=await load('4h');
+      stage='funding';let funding=null;try{funding=await json(BINANCE+'/fapi/v1/premiumIndex?symbol='+encodeURIComponent(symbol),4000)}catch{}
+      stage='validate';const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding});
       if(Date.now()-now>45000)throw Error('采集耗时过长，结果不展示');
       mtfCache.set(key,{at:Date.now(),value});if(mtfCache.size>32)mtfCache.delete(mtfCache.keys().next().value);
-      return reply(res,200,auto?mtfDataOnly(value,0):value);
-    }catch(e){const message=String(e.message||e).slice(0,160);if(/HTTP (429|418)/.test(message))mtfNext=Date.now()+300000;return reply(res,503,{error:message,retryMs:Math.max(30000,mtfNext-Date.now())})}finally{mtfBusy=false;mtfNext=Math.max(mtfNext,Date.now()+15000);}})();
+      log('MTF_REVIEW '+JSON.stringify({symbol,period,status:'ok',elapsed:Date.now()-started,closedAt:value.closedAt}));return reply(res,200,auto?mtfDataOnly(value,0):value);
+    }catch(e){const message=String(e.message||e).slice(0,160);log('MTF_REVIEW '+JSON.stringify({symbol,period,status:'error',stage,elapsed:Date.now()-started,error:message}));if(/HTTP (429|418)/.test(message))mtfNext=Date.now()+300000;return reply(res,503,{error:message,retryMs:Math.max(30000,mtfNext-Date.now())})}finally{mtfBusy=false;mtfNext=Math.max(mtfNext,Date.now()+15000);}})();
     return;
   }
   if(url.pathname==='/api/pro2/signal-lab'){
