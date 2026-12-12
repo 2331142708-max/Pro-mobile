@@ -1924,7 +1924,8 @@ const mtfCache=new Map();let mtfBusy=false,mtfNext=0;
 function mtfDataOnly(x,age){
   const c=x.checks||{},v=x.values||{},finite=k=>Number.isFinite(v[k]);
   const checks={hour:finite('ema20')&&finite('ema50'),four:typeof c.four==='boolean',trend:typeof c.trend==='boolean',momentum:finite('rsi'),macd:finite('macd')&&finite('hist'),volatility:finite('atr')&&finite('bbWidth')&&finite('bbMedian'),volumeVWAP:finite('volume')&&finite('vwap'),flowSame:finite('flow')};
-  return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
+  const historicalTrend=checks.hour?(v.ema20>v.ema50?'up':v.ema20<v.ema50?'down':'neutral'):null;
+  return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,historicalTrend,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
 }
 const server=http.createServer((req,res)=>{
   let url;try{url=new URL(req.url,'http://localhost')}catch{return reply(res,400,{error:'无效请求'})}
