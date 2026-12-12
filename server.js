@@ -1920,6 +1920,7 @@ function fullMarketSnapshot(core,now=Date.now(),compact=false){
 }
 
 let lastPageHealthLog=0;
+const mtfCache=new Map();let mtfBusy=false,mtfNext=0;
 const server=http.createServer((req,res)=>{
   let url;try{url=new URL(req.url,'http://localhost')}catch{return reply(res,400,{error:'无效请求'})}
   if(!accessGate(req,res,url))return;
@@ -1933,6 +1934,30 @@ const server=http.createServer((req,res)=>{
   if(url.pathname==='/hft60'||url.pathname==='/api/hft60/research'){
     if(!isAdmin(currentUser(req)))return reply(res,403,{error:'仅管理员可查看模拟研究'});
     return url.pathname==='/hft60'?reply(res,200,hft60Page,MIME['.html']):reply(res,200,hft60.snapshot());
+  }
+  if(url.pathname==='/api/pro2/mtf-confirmation'){
+    if(!isAdmin(currentUser(req)))return reply(res,403,{error:'仅管理员模拟研究'});
+    const symbol=(url.searchParams.get('symbol')||'').toUpperCase(),period=url.searchParams.get('period')||'15m';
+    if(!/^[A-Z0-9]{3,30}$/.test(symbol)||!['5m','15m'].includes(period))return reply(res,400,{error:'合约或周期不支持'});
+    const snap=extremeScanner.snapshot();
+    if(!snap.venues?.some(v=>v.id==='binance'&&v.symbols?.some(x=>x.symbol===symbol)))return reply(res,404,{error:'不在已确认币安加密合约目录'});
+    const key=symbol+':'+period,old=mtfCache.get(key);
+    if(old&&Date.now()-old.at<30000)return reply(res,200,old.value);
+    if(mtfBusy||Date.now()<mtfNext)return reply(res,429,{error:'研究接口限速，请稍后重新检查'});
+    mtfBusy=true;mtfNext=Date.now()+15000;
+    (async()=>{try{
+      const t=await json(BINANCE+'/fapi/v1/time',6000),now=Number(t.serverTime),localAt=Date.now();
+      if(!Number.isFinite(now)||Math.abs(Date.now()-now)>5000)throw Error('交易所时间未校验');
+      const load=p=>json(BINANCE+'/fapi/v1/klines?symbol='+encodeURIComponent(symbol)+'&interval='+p+'&limit='+ (p==='5m'?320:150),8000);
+      // Serial requests limit additional network load on the existing service.
+      const main=await load(period),hour=await load('1h'),four=await load('4h');
+      let funding=null;try{funding=await json(BINANCE+'/fapi/v1/premiumIndex?symbol='+encodeURIComponent(symbol),4000)}catch{}
+      const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding});
+      if(Date.now()-now>45000)throw Error('采集耗时过长，结果不展示');
+      mtfCache.set(key,{at:Date.now(),value});if(mtfCache.size>32)mtfCache.delete(mtfCache.keys().next().value);
+      return reply(res,200,value);
+    }catch(e){return reply(res,503,{error:String(e.message||e).slice(0,160)})}finally{mtfBusy=false;mtfNext=Date.now()+15000;}})();
+    return;
   }
   if(url.pathname==='/api/pro2/signal-lab'){
     if(!isAdmin(currentUser(req)))return reply(res,403,{error:'实时模拟未开放'});

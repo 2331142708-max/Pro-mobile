@@ -265,6 +265,7 @@ body:not([data-pro-view="market"]) #extremePanel,body:not([data-pro-view="market
 </style>
 <div id="dailyStatus" hidden style="padding:6px 12px;font-size:12px;line-height:1.5"></div><section id="extremePanel" aria-label="极速信号窗口"><h3>极速信号 · 0–60秒异动观察</h3><div id="extremeStatus" class="extreme-meta">正在连接行情…</div><div id="extremeVenues" class="extreme-meta"></div><div id="extremeRows"></div><details><summary>最近5分钟异动（历史，不是当前信号）</summary><div id="extremeRecent"></div></details><div class="extreme-meta" style="margin-top:6px">目标5秒扫描；触发后10秒转历史；候选秒级成交抽样复核，非预测或开仓指令。</div><details><summary>10 / 30 / 60秒模拟观察</summary><div id="extremeResearch" class="extreme-meta">等待样本</div></details></section>
 <script src="/extreme-ui.js?v=v9-realtime-research-4" defer></script>
+<script src="/mtf-confirmation-ui.js?v=1" defer></script>
 
         <div class="list-title" style="align-items:center;gap:5px"><span>合约 / 形态 / 成交</span><button id="volumeSort" type="button" aria-pressed="false" title="按24小时成交额排序" style="font:inherit;font-weight:600;color:inherit;border:1px solid #8885;border-radius:5px;background:transparent;padding:5px 7px;white-space:nowrap;cursor:pointer">24h成交额 ↕</button><span>价格 / 方向</span></div>
         <div id="markets" class="market-list"><div class="empty">正在获取真实行情…</div></div>
