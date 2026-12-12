@@ -66,6 +66,41 @@
         return {live,history:history.slice(0,EDGE_HISTORY_LIMIT-live.length)};
     }
     const edgeCards=new Map(),edgeEmpty=create('div','edge-empty');
+    const mtfReviews=new Map();let mtfRequestBusy=false,reviewedOnly=false;
+    const mtfToggle=create('button','','仅看已完成数据复核');mtfToggle.type='button';mtfToggle.setAttribute('aria-pressed','false');mtfToggle.style.cssText='margin:6px 12px;padding:7px 10px;border:1px solid #8885;border-radius:6px;background:transparent;color:inherit;font:inherit';
+    const mtfHint=create('p','','多周期复核按需读取已收盘K线；不与秒级评分相加，不生成实时入场信号。');
+    edgeList.before(mtfToggle,mtfHint);
+    function currentReview(symbol){
+        const item=mtfReviews.get(symbol);if(!item||item.state!=='done')return null;
+        const x=item.value,periodMs=x.period==='5m'?300000:900000;
+        const elapsed=Date.now()-item.receivedAt;if(!Number.isFinite(x.closedAt)||!Number.isFinite(x.asOf)||!Number.isFinite(item.receivedAt)||elapsed<0||x.closedAt>x.asOf||x.asOf-x.closedAt+elapsed+30000>=periodMs)return null;
+        return item;
+    }
+    function dataReviewed(r){const c=currentReview(r.row.symbol)?.value.checks;return r.state==='live'&&r.row.fresh===true&&r.row.bookFresh===true&&!!c&&['hour','four','trend','momentum','macd','volatility','volumeVWAP','flowSame'].every(k=>typeof c[k]==='boolean');}
+    mtfToggle.addEventListener('click',()=>{reviewedOnly=!reviewedOnly;mtfToggle.setAttribute('aria-pressed',String(reviewedOnly));set(mtfToggle,reviewedOnly?'已开启：仅看数据已复核（点此关闭）':'仅看已完成数据复核');queue();});
+    function paintMtf(f,symbol,live){
+        const item=mtfReviews.get(symbol),valid=currentReview(symbol);
+        f.mtfButton.disabled=!live||mtfRequestBusy;
+        if(item?.state==='pending'){set(f.mtfText,'正在读取已收盘K线…');return;}
+        if(item?.state==='error'){set(f.mtfText,'复核未完成：'+item.error);return;}
+        if(!valid){set(f.mtfText,item?'历史复核已过期，请重新读取；不作为实时确认。':'尚未读取5m/15m与1H/4H数据。');return;}
+        const x=valid.value,c=x.checks||{},v=x.values||{};
+        const labels={hour:'1H EMA趋势',four:'4H辅助条件',trend:'Supertrend',momentum:'RSI',macd:'MACD',volatility:'布林带/ATR',volumeVWAP:'成交量/VWAP',flowSame:'主动成交辅助'};
+        const count=Object.keys(labels).filter(k=>typeof c[k]==='boolean').length;
+        set(f.mtfText,'已收盘历史复核 · '+x.period+' · '+new Date(x.closedAt).toLocaleString('zh-CN',{hour12:false})+'\n数据检查项 '+count+'/8（不是综合强度或胜率）\n'+Object.entries(labels).map(([k,label])=>label+'：'+(typeof c[k]==='boolean'?'已计算':'缺失')).join(' · ')+'\nRSI '+fmt(v.rsi,2)+' · ATR '+price(v.atr)+' · 量比 '+fmt(v.volume,2)+'\n新闻/节假日/背离未验证；仅研究，不用于实时方向合并。');
+    }
+    async function requestMtf(symbol,period){
+        if(mtfRequestBusy)return;mtfRequestBusy=true;mtfReviews.set(symbol,{state:'pending'});queue();
+        try{
+            const query=new URLSearchParams({symbol,period});
+            const r=await fetch('/api/pro2/mtf-confirmation?'+query,{cache:'no-store',signal:AbortSignal.timeout(50000)});
+            const x=await r.json();if(!r.ok)throw Error(x.error||'接口不可用');
+            if(x.symbol!==symbol||x.period!==period||!x.checks)throw Error('复核响应不匹配');
+            // Keep descriptive data only, never store or display price plans.
+            mtfReviews.set(symbol,{state:'done',receivedAt:Date.now(),value:{symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,checks:x.checks,values:{rsi:x.values?.rsi,atr:x.values?.atr,volume:x.values?.volume}}});
+        }catch(e){mtfReviews.set(symbol,{state:'error',error:String(e.message||e).slice(0,160)});}
+        finally{mtfRequestBusy=false;while(mtfReviews.size>48)mtfReviews.delete(mtfReviews.keys().next().value);queue();}
+    }
     function makeEdgeCard(symbol){
         const card=create('article','market-row');card.dataset.edgeSymbol=symbol;card.tabIndex=0;card.setAttribute('role','button');card.setAttribute('aria-label','查看'+symbol+'分析');
         const main=create('div','market-row-main'),name=create('div','market-name-line'),sym=create('strong','sym',symbol),fav=create('button','mini-btn star'),pin=create('button','mini-btn');
@@ -75,8 +110,10 @@
         for(const label of ['观察价','模拟目标','模拟止损']){const cell=create('div','edge-cell'),key=create('small','',label),val=create('b');cell.append(key,val);prices.append(cell);fields.push({key,val});}
         const flow=create('div','edge-flow'),bars=[];
         for(const seconds of [10,30]){const label=create('div','edge-flow-label'),period=create('span','',seconds+'秒主动资金'),buy=create('span'),sell=create('span'),track=create('div','edge-track'),b=create('i'),s=create('i');buy.style.color='#16a34a';sell.style.color='#dc2626';label.append(period,buy,sell);track.append(b,s);flow.append(label,track);bars.push({buy,sell,b,s});}
-        const basis=create('div'),research=create('div'),foot=create('div','edge-foot');research.style.cssText='border:1px solid rgba(128,128,128,.22);border-radius:8px;padding:7px 9px;margin:6px 0;font-size:12px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;min-height:5.5em';body.append(headline,prices,flow,basis,research,foot);card.append(main,side,body);
-        return {card,fav,pin,quote,time,headline,fields,bars,basis,research,foot};
+        const basis=create('div'),research=create('div'),foot=create('div','edge-foot');research.style.cssText='border:1px solid rgba(128,128,128,.22);border-radius:8px;padding:7px 9px;margin:6px 0;font-size:12px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;min-height:5.5em';const mtfBox=create('div'),mtfTitle=create('strong','','新模型 · 多周期历史复核'),mtfText=create('div'),mtfPeriod=create('select'),mtfButton=create('button','','读取复核');mtfBox.style.cssText='border:1px solid #8883;border-radius:8px;padding:7px 9px;white-space:pre-line;line-height:1.65;overflow-wrap:anywhere';mtfPeriod.setAttribute('aria-label','多周期主图');for(const p of ['15m','5m']){const opt=create('option','',p);opt.value=p;mtfPeriod.append(opt);}mtfButton.type='button';mtfButton.style.cssText='margin:4px 6px;padding:5px 8px;border:1px solid #8885;border-radius:5px;color:inherit;background:transparent;font:inherit';mtfBox.append(mtfTitle,mtfText,mtfPeriod,mtfButton);
+        mtfBox.addEventListener('click',event=>event.stopPropagation());mtfBox.addEventListener('keydown',event=>event.stopPropagation());mtfButton.addEventListener('click',()=>void requestMtf(symbol,mtfPeriod.value));
+        body.append(headline,prices,flow,basis,research,mtfBox,foot);card.append(main,side,body);
+        return {card,fav,pin,quote,time,headline,fields,bars,basis,research,foot,mtfText,mtfButton};
     }
     function researchCardText(x,live){
         const v=x.edge?.research,h=x.edge?.researchHealth;
@@ -107,7 +144,7 @@
         [e.price,null,null].forEach((v,i)=>{set(f.fields[i].key,labels[i]);set(f.fields[i].val,price(v));});
         [e.buy10,e.buy30].forEach((v,i)=>{const b=f.bars[i],ok=Number.isFinite(v)&&v>=0&&v<=1;set(b.buy,ok?'买 '+fmt(v*100,1)+'%':'买 —');set(b.sell,ok?'卖 '+fmt((1-v)*100,1)+'%':'卖 —');b.b.style.width=ok?v*100+'%':'0%';b.s.style.width=ok?(1-v)*100+'%':'0%';});
         set(f.basis,'30秒价格 '+fmt(e.ret30*100,3)+'% · 净主动资金 '+(Number.isFinite(e.net30)?(e.net30>=0?'+':'−')+amount(Math.abs(e.net30)):'—')+' '+(x.quoteUnit||'')+(e.activity?' · '+(live?'':'历史')+'振幅30秒 '+fmt(e.activity.range30*100,3)+'% / 10秒 '+fmt(e.activity.range10*100,3)+'% · 变价 '+e.activity.changeSeconds+'/10秒':''));
-        set(f.research,researchCardText(x,live));
+        set(f.research,researchCardText(x,live));paintMtf(f,x.symbol,live);
         const review=e.riskReview;set(f.foot,live?'60秒方向观察 · 价格计划暂停 · '+(review?.reasons?.length?review.reasons.join(' / '):'仍待样本外验证')+reversed:(r.reason||'历史观察')+' · 不可作为当前价格计划');if(q&&live)set(f.foot,f.foot.textContent+' · 规则分非胜率');
     }
     function renderEdgeCards(rows,now,emptyText){
@@ -125,7 +162,7 @@
         set(edgeTitle,ok?'实时多空优势 · 实时 '+view.live.length+'只 · 暂停/历史 '+view.history.length+'只':'实时多空优势 · 数据待更新 · 保留 '+view.history.length+'条');
         const count=$('realtimeNum');if(count)set(count,ok?String(view.live.length):'—');
         const matches=r=>edgeExchange!=='coin'&&(!edgeQuery||r.row.symbol.toLowerCase().includes(edgeQuery));
-        const shownLive=view.live.filter(matches),shownHistory=view.history.filter(matches);
+        const shownLive=view.live.filter(matches).filter(r=>!reviewedOnly||dataReviewed(r)),shownHistory=reviewedOnly?[]:view.history.filter(matches);
         if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
         if(marketView!=='realtime')return;
         const ag=edgeAuditInfo?.groups,rate=g=>g?.settled?fmt(100*g.correct/g.settled,1)+'%':'—';
@@ -142,7 +179,7 @@
             set(edgeNote,edgeNote.textContent+' | V9 影子研究（仅历史汇总，非实时下单） · 启动 '+new Date(paired.startedAt).toLocaleString()+' · 等待结算 '+paired.pending+'（等待数据 '+(paired.waitingData??0)+'） · 延迟后结算 '+(paired.recovered??0)+' · 无效 '+(all?.invalid??0)+' · '+row('全部配对',all)+' · '+row('低振幅/原模型较强',paired.groups?.lowStrong)+' · '+row('高振幅/原模型较强',paired.groups?.highStrong)+' · 缺盘口估算 '+(all?.bookMissing??0)+' · 假设费用/滑点及可用价差，非真实成交；重启清零');
         }
         const ordered=shownLive.slice().sort((a,b)=>(b.row.edge.quality?.score??-1)-(a.row.edge.quality?.score??-1)||Number(b.row.edge.strength==='较强')-Number(a.row.edge.strength==='较强')||b.row.edge.weight-a.row.edge.weight||a.row.symbol.localeCompare(b.row.symbol));
-        renderEdgeCards([...ordered,...shownHistory],now,(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无符合价格活跃度且方向有效的实时观察。':'尚未收到有效观察，等待新鲜行情。');
+        renderEdgeCards([...ordered,...shownHistory],now,reviewedOnly?'暂无完成多周期数据复核且盘口新鲜的观察；关闭筛选可继续查看待复核记录。':(edgeQuery||edgeExchange==='coin')?'当前展示的观察记录中无匹配合约':ok?'当前无符合价格活跃度且方向有效的实时观察。':'尚未收到有效观察，等待新鲜行情。');
     }
     function observationText(o){if(!o)return '';const d=o.direction==='up'?'多向':'空向';return o.state==='paused'?'已确认观察暂停 · '+o.reason:o.state==='review'?'二级 '+d+'复核 '+o.count+'/4'+(o.paused?' · 暂停':''):'一级 '+d+'候选 · 观察分上限 '+o.score+'/100';}
     let dailyInfo=null,dailyRows=new Map(), volumeInfo={at:0,count:0,error:''}, data = new Map(), last = 0, serverAt = 0, busy = false, queued = false, health = '', transport = '', lastOrder = '', error = '', nextPoll = 0, request = null, snapshotRtt = Infinity, failures = 0; const lastQuotes = new Map(), lastFlows = new Map();
