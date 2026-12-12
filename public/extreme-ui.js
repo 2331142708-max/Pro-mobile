@@ -80,6 +80,9 @@
     mtfToggle.addEventListener('click',()=>{reviewedOnly=!reviewedOnly;mtfToggle.setAttribute('aria-pressed',String(reviewedOnly));set(mtfToggle,reviewedOnly?'已开启：仅看数据已复核（点此关闭）':'仅看已完成数据复核');queue();});
     function paintMtf(f,symbol,live){
         const item=mtfReviews.get(symbol),valid=currentReview(symbol);
+        const trend=live&&valid?.value.checks?.hour===true?valid.value.historicalTrend:null;
+        const label=trend==='up'?'偏多':trend==='down'?'偏空':trend==='neutral'?'中性':'待确认';
+        set(f.mtfTrend,'1H历史趋势：'+label+'（非入场信号）');f.mtfTrend.style.color=trend==='up'?'#16834b':trend==='down'?'#cf414b':'inherit';
         if(!live){set(f.mtfText,'历史或暂停 · 不作当前复核');return;}
         if(item?.state==='pending'){set(f.mtfText,'正在读取已收盘K线…');return;}
         if(item?.state==='queued'){set(f.mtfText,'自动排队 · 无需手动操作');return;}
@@ -106,7 +109,7 @@
             if(r.status===202||r.status===429){delay=Math.max(5000,Math.min(300000,Number(x.retryMs)||15000));mtfReviews.set(symbol,{state:'queued',attemptAt,nextAt:Date.now()+delay});return;}
             if(!r.ok){delay=Math.max(30000,Math.min(300000,Number(x.retryMs)||30000));throw Error(x.error||'接口不可用');}
             if(x.symbol!==symbol||x.period!=='15m'||!x.dataChecks||!Number.isFinite(x.cacheAgeMs))throw Error('复核响应不匹配');
-            mtfReviews.set(symbol,{state:'done',attemptAt,receivedAt:Date.now(),nextAt:Date.now()+30000,value:{symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:x.cacheAgeMs,checks:x.dataChecks,values:x.values||{}}});
+            mtfReviews.set(symbol,{state:'done',attemptAt,receivedAt:Date.now(),nextAt:Date.now()+30000,value:{symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:x.cacheAgeMs,checks:x.dataChecks,historicalTrend:x.historicalTrend,values:x.values||{}}});
         }catch(e){delay=Math.max(delay,30000);mtfReviews.set(symbol,{state:'error',attemptAt,nextAt:Date.now()+delay,error:String(e.message||e).slice(0,160)});}
         finally{mtfNextRequest=Date.now()+delay;mtfRequestBusy=false;while(mtfReviews.size>48)mtfReviews.delete(mtfReviews.keys().next().value);queue();}
     }
@@ -119,9 +122,9 @@
         for(const label of ['观察价','模拟目标','模拟止损']){const cell=create('div','edge-cell'),key=create('small','',label),val=create('b');cell.append(key,val);prices.append(cell);fields.push({key,val});}
         const flow=create('div','edge-flow'),bars=[];
         for(const seconds of [10,30]){const label=create('div','edge-flow-label'),period=create('span','',seconds+'秒主动资金'),buy=create('span'),sell=create('span'),track=create('div','edge-track'),b=create('i'),s=create('i');buy.style.color='#16a34a';sell.style.color='#dc2626';label.append(period,buy,sell);track.append(b,s);flow.append(label,track);bars.push({buy,sell,b,s});}
-        const basis=create('div'),research=create('div'),foot=create('div','edge-foot');research.style.cssText='border:1px solid rgba(128,128,128,.22);border-radius:8px;padding:7px 9px;margin:6px 0;font-size:12px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;min-height:5.5em';const mtfBox=create('div'),mtfTitle=create('strong','','新模型 · 多周期历史复核'),mtfText=create('div');mtfBox.style.cssText='border:1px solid #8883;border-radius:8px;padding:7px 9px;white-space:pre-line;line-height:1.65;overflow-wrap:anywhere';mtfBox.append(mtfTitle,mtfText);
+        const basis=create('div'),research=create('div'),foot=create('div','edge-foot');research.style.cssText='border:1px solid rgba(128,128,128,.22);border-radius:8px;padding:7px 9px;margin:6px 0;font-size:12px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;min-height:5.5em';const mtfBox=create('div'),mtfTitle=create('strong','','新模型 · 多周期历史复核'),mtfText=create('div'),mtfTrend=create('strong','','1H历史趋势：待确认');mtfTrend.style.cssText='display:block;margin:5px 0';mtfBox.style.cssText='border:1px solid #8883;border-radius:8px;padding:7px 9px;white-space:pre-line;line-height:1.65;overflow-wrap:anywhere';mtfBox.append(mtfTitle,mtfText,mtfTrend);
         body.append(headline,prices,flow,basis,research,mtfBox,foot);card.append(main,side,body);
-        return {card,fav,pin,quote,time,headline,fields,bars,basis,research,foot,mtfText};
+        return {card,fav,pin,quote,time,headline,fields,bars,basis,research,foot,mtfText,mtfTrend};
     }
     function researchCardText(x,live){
         const v=x.edge?.research,h=x.edge?.researchHealth;
