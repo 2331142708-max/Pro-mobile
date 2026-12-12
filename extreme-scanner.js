@@ -223,14 +223,24 @@ function newTenMinuteAudit(clock=Date.now){
     return {observe,abandon,snapshot};
 }
 
+// Diagnostic cohorts only: no new trigger, directional change or price plan.
+function edgeRiskDiagnostics(edge){
+    const q=edge?.quality, reasons=Array.isArray(q?.reasons)?q.reasons:[];
+    const sc=edge?.scenario,range=edge?.activity?.range30,risk=sc?.riskPct/100;
+    const tight=Number.isFinite(range)&&Number.isFinite(risk)&&risk>0?risk<range:null;
+    const book=!!sc?.bookChecked&&q?.bookChecked===true&&Number.isFinite(edge.spread);
+    const adverse=reasons.some(x=>['资金减速','短窗反向','资金价格背离','急涨跌后谨慎','盘口反向','样本或相对量偏低','60秒基线不足','价差偏大'].includes(x));
+    const keys=[book?'bookKnown':'bookUnknown',tight===null?'rangeUnknown':tight?'rangeTight':'rangeNotTight',adverse?'riskFlag':'riskNoFlag'];
+    return {keys,book,tight,adverse,reasons:[...new Set([...reasons,...(!book?['盘口未完整复核']:[]),...(tight===true?['原模拟止损距离小于30秒振幅']:[]),...(tight===null?['止损与振幅关系未知']:[])])]};
+}
 // Frozen samples; compare legacy strong and new >=70 on identical observation rules.
 function newEdgeAudit(clock=Date.now){
     const tenMinute=newTenMinuteAudit(clock);
-    const make=()=>({started:0,settled:0,invalid:0,correct:0,flat:0,costPositive:0,scenarioCount:0,target:0,stop:0,ambiguous:0,timeout:0});
-    const groups={all:make(),oldStrong:make(),newHigh:make(),activePrice:make()},startedAt=clock(),invalidReasons=Object.create(null);
+    const make=()=>({started:0,settled:0,invalid:0,correct:0,flat:0,costPositive:0,scenarioCount:0,target:0,stop:0,ambiguous:0,timeout:0,excursionCount:0,mfeSum:0,maeSum:0,horizonNetSum:0});
+    const groups={all:make(),oldStrong:make(),newHigh:make(),activePrice:make(),bookKnown:make(),bookUnknown:make(),rangeTight:make(),rangeNotTight:make(),rangeUnknown:make(),riskFlag:make(),riskNoFlag:make()},startedAt=clock(),invalidReasons=Object.create(null);
     function finish(p,result,reason='未知原因'){
         if(!result)invalidReasons[reason]=(invalidReasons[reason]||0)+1;
-        for(const key of p.groups){const g=groups[key];if(!result){g.invalid++;continue;}g.settled++;g.correct+=Number(result.ret>0);g.flat+=Number(result.ret===0);g.costPositive+=Number(result.ret>p.cost);if(result.hit){g.scenarioCount++;g[result.hit]++;}}
+        for(const key of p.groups){const g=groups[key];if(!result){g.invalid++;continue;}g.settled++;g.correct+=Number(result.ret>0);g.flat+=Number(result.ret===0);g.costPositive+=Number(result.ret>p.cost);if(result.hit){g.scenarioCount++;g[result.hit]++;}if(Number.isFinite(result.mfe)&&Number.isFinite(result.mae)){g.excursionCount++;g.mfeSum+=result.mfe;g.maeSum+=result.mae;g.horizonNetSum+=result.ret-p.cost;}}
     }
     function observe(s,edge,now,end,continuous,fresh){
         tenMinute.observe(s,edge,now,end,continuous,fresh);
@@ -243,19 +253,19 @@ function newEdgeAudit(clock=Date.now){
                 else{
                     let hit=p.scenario?'timeout':null;
                     if(p.scenario){for(let t=p.start;t<p.until;t+=1000){const x=s.bins.get(t);if(!x)continue;const hi=x[5]??x[4],lo=x[6]??x[4];const tp=p.d===1?hi>=p.scenario.target:lo<=p.scenario.target,sl=p.d===1?lo<=p.scenario.stop:hi>=p.scenario.stop;if(tp||sl){hit=tp&&sl?'ambiguous':tp?'target':'stop';break;}}}
-                    finish(p,{ret:p.d*(w.last/p.price-1),hit});
+                    finish(p,{ret:p.d*(w.last/p.price-1),hit,mfe:Math.max(0,p.d*((p.d===1?w.hi:w.lo)/p.price-1)),mae:Math.max(0,-p.d*((p.d===1?w.lo:w.hi)/p.price-1))});
                 }
                 s.edgeAuditPending=null;
             }
         }
         if(!s.edgeAuditPending&&continuous&&fresh&&edge&&edge.direction!=='neutral'&&edge.quality&&now>=(s.edgeAuditNext||0)){
-            const start=Math.ceil(now/1000)*1000,keys=['all'];if(edge.strength==='较强')keys.push('oldStrong');if(edge.quality.score>=70)keys.push('newHigh');if(edge.activity?.pass)keys.push('activePrice');
+            const start=Math.ceil(now/1000)*1000,keys=['all'];if(edge.strength==='较强')keys.push('oldStrong');if(edge.quality.score>=70)keys.push('newHigh');if(edge.activity?.pass)keys.push('activePrice',...edgeRiskDiagnostics(edge).keys);
             s.edgeAuditPending={at:now,start,until:start+60000,first:s.first,gaps:s.gaps,price:edge.price,d:edge.direction==='up'?1:-1,groups:keys,scenario:edge.scenario,cost:.0014+(edge.spread??0)};
             s.edgeAuditNext=start+60000;for(const k of keys)groups[k].started++;
         }
     }
     function abandon(s){tenMinute.abandon(s);if(s.edgeAuditPending){finish(s.edgeAuditPending,null,'样本重置或合约移除');s.edgeAuditPending=null;}}
-    return {observe,abandon,snapshot:()=>({model:'EDGE-Q1',startedAt,tenMinute:tenMinute.snapshot(),invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,v])=>[k,{...v}]))})};
+    return {observe,abandon,snapshot:()=>({model:'EDGE-Q1-RISK-DIAGNOSTICS',startedAt,tenMinute:tenMinute.snapshot(),invalidReasons:{...invalidReasons},groups:Object.fromEntries(Object.entries(groups).map(([k,v])=>[k,{...v}]))})};
 }
 // Price activity gate for observational display only. No future price or fill guarantee.
 function edgeActivity(s,end,a,b,px){
@@ -1007,6 +1017,7 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
              else if(s.pending&&paper.confirmationCount)observation={state:'review',direction:s.pending.direction,score:s.pending.score,count:s.pending.count,paused:!!paper.confirmationPaused,reason:paper.reason};
              else if(fresh&&!s.paper&&pf&&(pf.state==='book-candidate'||pf.state==='watch-candidate')&&now>=(s.cooldown||0))observation={state:'candidate',direction:pf.direction,score:pf.priority,reason:pf.state==='watch-candidate'?pf.reason:!bookTarget.has(s.symbol)?'等待盘口订阅名额':!qfresh?'等待新鲜盘口':paper.reason||'等待完整策略复核'};
             const edge=marketEdge(s,now,end,fresh,qfresh);edgeAudit.observe(s,edge,now,end,continuous,fresh);
+             if(edge){const diagnostic=edgeRiskDiagnostics(edge);edge.riskReview={mode:'aggregate-research-only',book:diagnostic.book,tight:diagnostic.tight,reasons:diagnostic.reasons};edge.scenario=null;} // Keep legacy scenario in the internal audit only.
             // Expose only descriptive, timestamped inputs from the existing research; no new trigger or price plan.
             if(edge&&edge.activity?.pass&&edge.direction!=='neutral'){
                 edge.research={at:end,...supplementalCohorts(s,end,edge.direction==='up'?1:-1)};
@@ -1031,4 +1042,4 @@ function createExtremeScanner({ clock = Date.now, makeSocket = url => new WebSoc
         v.sig = null; cache = null; computed = 0; }
     return { start, stop, tick, snapshot };
 }
-module.exports = { supplementalCohorts, marketEdge, edgeQuality, newEdgeAudit, createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger, feedLagReport, tradeBatches };
+module.exports = { edgeRiskDiagnostics, supplementalCohorts, marketEdge, edgeQuality, newEdgeAudit, createExtremeScanner, plan, updatePaper, isCryptoContract, noteFeedLag, dailySignalLedger, feedLagReport, tradeBatches };
