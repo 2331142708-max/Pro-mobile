@@ -1,14 +1,14 @@
 (() => {
 'use strict';
-if(document.documentElement.dataset.proAdmin!=='1')return;
+
 const root=document.getElementById('markets'),tabs=document.getElementById('tabs');
 if(!root||!tabs)return;
 const make=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
-const tab=make('button','多周期确认');tab.type='button';tab.dataset.filter='mtf';tabs.append(tab);
+const tab=document.getElementById('mtfTab');if(!tab)return;
 const panel=make('section');panel.id='v9-mtf-panel';
 const style=make('style');style.textContent='#v9-mtf-panel{display:none;padding:12px;color:var(--text)}.market-panel[data-market-filter="mtf"] #v9-mtf-panel{display:block}.market-panel[data-market-filter="mtf"] #markets,.market-panel[data-market-filter="mtf"] .list-title,.market-panel[data-market-filter="mtf"] #more,.market-panel[data-market-filter="mtf"] .list-foot,.market-panel[data-market-filter="mtf"] #v9-observation-panel{display:none!important}#v9-mtf-panel .mtf-card{border:1px solid var(--border,#ddd);border-radius:8px;padding:12px;margin-top:12px;line-height:1.6;overflow-wrap:anywhere}#v9-mtf-panel .mtf-controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}#v9-mtf-panel input,#v9-mtf-panel select,#v9-mtf-panel button{font:inherit;padding:8px;max-width:100%;border:1px solid var(--border,#ddd);border-radius:5px;background:var(--paper,#fff);color:var(--text,#111)}#v9-mtf-panel .mtf-prices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}#v9-mtf-panel .mtf-prices div{border:1px solid #8883;padding:5px;border-radius:5px}#v9-mtf-panel .mtf-prices b{display:block;overflow-wrap:anywhere}';
 document.head.append(style);
-const title=make('h3','多周期信号确认 · 模拟研究'),note=make('p','仅管理员 · 按需检查一只币安合约 · 5m/15m + 1H/4H 已收盘K线，不自动扫描或交易。');
+const title=make('h3','多周期信号确认 · 模拟研究'),note=make('p','按需检查一只币安合约 · 5m/15m + 1H/4H 已收盘K线，不自动扫描或交易。');
 const controls=make('div');controls.className='mtf-controls';
 const symbol=make('input');symbol.value='BTCUSDT';symbol.placeholder='币安合约代码';symbol.maxLength=30;symbol.setAttribute('aria-label','合约代码');
 const period=make('select');period.setAttribute('aria-label','主图周期');for(const p of ['15m','5m']){const opt=make('option',p==='15m'?'15分钟':'5分钟');opt.value=p;period.append(opt);}
