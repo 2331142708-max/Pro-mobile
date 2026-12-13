@@ -1930,11 +1930,19 @@ function settledMtfExample(model,input){
   // Historical comparison only. Keep identical original model levels for all horizons.
   // 15m bars cannot determine a 10m exit or the precise within-bar touch time.
   const horizons=input.period==='15m'?[15,30,45,60]:[10,15,30,45,60];
+  let control=null;
   for(let offset=2*horizon;offset<=12*horizon;offset+=step){
     const at=end-offset;
     try{
-      const sample=model.evaluate({...input,now:at,funding:null}),ref=sample.reference;
-      if(!ref||ref.referenceAt!==at||![ref.entry,ref.target,ref.stop].every(v=>Number.isFinite(v)&&v>0))continue;
+      const sample=model.evaluate({...input,now:at,funding:null});
+      if(sample.closedAt!==at)continue;
+      const d=sample.direction==='up'?1:sample.direction==='down'?-1:0;
+      const base=closed.find(b=>b.end===at),atr=sample.values?.atr;
+      const matched=!!sample.reference;
+      // Deterministic historical control, not a qualifying rule match. Never use the latest price.
+      if(!matched&&(control||!d||!base||!Number.isFinite(atr)||atr<=0))continue;
+      const ref=sample.reference||{entry:base.c,target:base.c+d*2*atr,stop:base.c-d*1.5*atr,referenceAt:at};
+      if(ref.referenceAt!==at||![ref.entry,ref.target,ref.stop].every(v=>Number.isFinite(v)&&v>0))continue;
       const future=closed.filter(b=>b.t>=at&&b.end<=at+horizon);
       if(future.length!==horizon/step||future[0].t!==at||future.at(-1).end!==at+horizon)continue;
       const up=sample.direction==='up';if(!up&&sample.direction!=='down')continue;
@@ -1944,10 +1952,12 @@ function settledMtfExample(model,input){
         if(target||stop){hit={outcome:target&&stop?'ambiguous':target?'target':'stop',fromMinutes:(b.t-at)/60000,throughMinutes:(b.end-at)/60000};break;}
       }
       const outcomes=horizons.map(minutes=>hit&&hit.throughMinutes<=minutes?{minutes,...hit}:{minutes,outcome:'timeout',fromMinutes:minutes,throughMinutes:minutes});
-      return {at,settledThrough:at+horizon,entry:ref.entry,target:ref.target,stop:ref.stop,outcome:outcomes.at(-1).outcome,barMinutes:step/60000,outcomes};
+      const result={kind:matched?'matched':'control',at,settledThrough:at+horizon,entry:ref.entry,target:ref.target,stop:ref.stop,outcome:outcomes.at(-1).outcome,barMinutes:step/60000,outcomes};
+      if(matched)return result;
+      control=result;
     }catch{} // Insufficient earlier history is not a valid example.
   }
-  return null;
+  return control;
 }
 function mtfDataOnly(x,age){
   const c=x.checks||{},v=x.values||{},finite=k=>Number.isFinite(v[k]);
