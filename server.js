@@ -1921,11 +1921,36 @@ function fullMarketSnapshot(core,now=Date.now(),compact=false){
 
 let lastPageHealthLog=0;
 const mtfCache=new Map();let mtfBusy=false,mtfNext=0;
+// Retrospective illustration only: require the entire future 60-minute window
+// to have closed before exposing an example. No new live price plan.
+function settledMtfExample(model,input){
+  const step=input.period==='15m'?900000:300000;
+  const horizon=3600000,closed=model.bars(input.main,input.period,input.now);
+  const end=closed.at(-1).end;
+  // Limit computation and use only already-downloaded bars.
+  for(let offset=2*horizon;offset<=6*horizon;offset+=step){
+    const at=end-offset;
+    try{
+      const sample=model.evaluate({...input,now:at,funding:null}),ref=sample.reference;
+      if(!ref||ref.referenceAt!==at||![ref.entry,ref.target,ref.stop].every(v=>Number.isFinite(v)&&v>0))continue;
+      const future=closed.filter(b=>b.t>=at&&b.end<=at+horizon);
+      if(future.length!==horizon/step||future[0].t!==at||future.at(-1).end!==at+horizon)continue;
+      const up=sample.direction==='up';if(!up&&sample.direction!=='down')continue;
+      let outcome='timeout';
+      for(const b of future){
+        const target=up?b.h>=ref.target:b.l<=ref.target,stop=up?b.l<=ref.stop:b.h>=ref.stop;
+        if(target||stop){outcome=target&&stop?'ambiguous':target?'target':'stop';break;}
+      }
+      return {at,settledThrough:at+horizon,entry:ref.entry,target:ref.target,stop:ref.stop,outcome};
+    }catch{} // Insufficient earlier history is not a valid example.
+  }
+  return null;
+}
 function mtfDataOnly(x,age){
   const c=x.checks||{},v=x.values||{},finite=k=>Number.isFinite(v[k]);
   const checks={hour:finite('ema20')&&finite('ema50'),four:typeof c.four==='boolean',trend:typeof c.trend==='boolean',momentum:finite('rsi'),macd:finite('macd')&&finite('hist'),volatility:finite('atr')&&finite('bbWidth')&&finite('bbMedian'),volumeVWAP:finite('volume')&&finite('vwap'),flowSame:finite('flow')};
   const historicalTrend=checks.hour?(v.ema20>v.ema50?'up':v.ema20<v.ema50?'down':'neutral'):null;
-  return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,historicalTrend,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
+  return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,historicalTrend,settledExample:x.settledExample||null,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
 }
 const server=http.createServer((req,res)=>{
   let url;try{url=new URL(req.url,'http://localhost')}catch{return reply(res,400,{error:'无效请求'})}
@@ -1979,7 +2004,9 @@ const server=http.createServer((req,res)=>{
       // Serial requests limit additional network load on the existing service.
       stage=period;const main=await load(period);stage='1h';const hour=await load('1h');stage='4h';const four=await load('4h');
       stage='funding';let funding=null;if(!auto){try{funding=await json(BINANCE+'/fapi/v1/premiumIndex?symbol='+encodeURIComponent(symbol),4000)}catch{}}
-      stage='validate';const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding});
+      stage='validate';const model=require('./mtf-confirmation'),input={symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding};
+      const value=model.evaluate(input);
+      if(auto){try{value.settledExample=settledMtfExample(model,input)}catch{value.settledExample=null;}}
       if(Date.now()-now>45000)throw Error('采集耗时过长，结果不展示');
       mtfCache.set(key,{at:Date.now(),value});if(mtfCache.size>32)mtfCache.delete(mtfCache.keys().next().value);
       log('MTF_REVIEW '+JSON.stringify({symbol,period,status:'ok',elapsed:Date.now()-started,closedAt:value.closedAt}));return reply(res,200,auto?mtfDataOnly(value,0):value);
