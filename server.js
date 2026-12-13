@@ -1941,13 +1941,28 @@ const server=http.createServer((req,res)=>{
     if(!isAdmin(currentUser(req)))return reply(res,403,{error:'仅管理员可查看模拟研究'});
     return url.pathname==='/hft60'?reply(res,200,hft60Page,MIME['.html']):reply(res,200,hft60.snapshot());
   }
+  // Cache-only historical data read: never starts an upstream request.
+  if(url.pathname==='/api/pro2/mtf-cache'){
+    if(!currentUser(req))return reply(res,401,{error:'请先登录'});
+    const requested=[...new Set((url.searchParams.get('symbols')||'').split(',').filter(s=>/^[\p{L}0-9]{3,30}$/u.test(s)))].slice(0,24);
+    const now=Date.now(),rows=[];
+    for(const symbol of requested){
+      const item=mtfCache.get(symbol+':15m');
+      if(!item)continue;
+      const age=now-item.at,x=item.value;
+      if(age<0||!Number.isFinite(x.asOf)||!Number.isFinite(x.closedAt)||x.closedAt>x.asOf)continue;
+      if(x.asOf-x.closedAt+age+30000>=900000)continue;
+      rows.push(mtfDataOnly(x,age));
+    }
+    return reply(res,200,{rows,busy:mtfBusy,retryMs:Math.max(0,mtfNext-now)});
+  }
   if(url.pathname==='/api/pro2/mtf-confirmation'){
     if(!currentUser(req))return reply(res,401,{error:'请先登录'});
     const symbol=(url.searchParams.get('symbol')||'').toUpperCase(),period=url.searchParams.get('period')||'15m';
     if(!/^[\p{L}0-9]{3,30}$/u.test(symbol)||!['5m','15m'].includes(period))return reply(res,400,{error:'合约或周期不支持'});
     const snap=extremeScanner.snapshot();
     if(!snap.venues?.some(v=>v.id==='binance'&&v.symbols?.some(x=>x.symbol===symbol)))return reply(res,404,{error:'不在已确认币安加密合约目录'});
-    const key=symbol+':'+period,old=mtfCache.get(key),auto=url.searchParams.get('auto')==='1',step=period==='5m'?300000:900000;
+    const auto=url.searchParams.get('auto')==='1',key=symbol+':'+period+(auto?'':':manual'),old=mtfCache.get(key),step=period==='5m'?300000:900000;
     const age=old?Date.now()-old.at:Infinity;
     if(old&&age>=0&&Number.isFinite(old.value.asOf)&&Number.isFinite(old.value.closedAt)&&old.value.asOf-old.value.closedAt+age+30000<step){
       return reply(res,200,auto?mtfDataOnly(old.value,age):old.value);
@@ -1963,7 +1978,7 @@ const server=http.createServer((req,res)=>{
       const load=p=>json(BINANCE+'/fapi/v1/klines?symbol='+encodeURIComponent(symbol)+'&interval='+p+'&limit='+ (p==='5m'?320:150),8000);
       // Serial requests limit additional network load on the existing service.
       stage=period;const main=await load(period);stage='1h';const hour=await load('1h');stage='4h';const four=await load('4h');
-      stage='funding';let funding=null;try{funding=await json(BINANCE+'/fapi/v1/premiumIndex?symbol='+encodeURIComponent(symbol),4000)}catch{}
+      stage='funding';let funding=null;if(!auto){try{funding=await json(BINANCE+'/fapi/v1/premiumIndex?symbol='+encodeURIComponent(symbol),4000)}catch{}}
       stage='validate';const value=require('./mtf-confirmation').evaluate({symbol,period,main,hour,four,now:now+Math.max(0,Date.now()-localAt),funding});
       if(Date.now()-now>45000)throw Error('采集耗时过长，结果不展示');
       mtfCache.set(key,{at:Date.now(),value});if(mtfCache.size>32)mtfCache.delete(mtfCache.keys().next().value);
