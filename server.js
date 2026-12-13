@@ -1927,8 +1927,10 @@ function settledMtfExample(model,input){
   const step=input.period==='15m'?900000:300000;
   const horizon=3600000,closed=model.bars(input.main,input.period,input.now);
   const end=closed.at(-1).end;
-  // Limit computation and use only already-downloaded bars.
-  for(let offset=2*horizon;offset<=6*horizon;offset+=step){
+  // Historical comparison only. Keep identical original model levels for all horizons.
+  // 15m bars cannot determine a 10m exit or the precise within-bar touch time.
+  const horizons=input.period==='15m'?[15,30,45,60]:[10,15,30,45,60];
+  for(let offset=2*horizon;offset<=12*horizon;offset+=step){
     const at=end-offset;
     try{
       const sample=model.evaluate({...input,now:at,funding:null}),ref=sample.reference;
@@ -1936,12 +1938,13 @@ function settledMtfExample(model,input){
       const future=closed.filter(b=>b.t>=at&&b.end<=at+horizon);
       if(future.length!==horizon/step||future[0].t!==at||future.at(-1).end!==at+horizon)continue;
       const up=sample.direction==='up';if(!up&&sample.direction!=='down')continue;
-      let outcome='timeout';
+      let hit=null;
       for(const b of future){
         const target=up?b.h>=ref.target:b.l<=ref.target,stop=up?b.l<=ref.stop:b.h>=ref.stop;
-        if(target||stop){outcome=target&&stop?'ambiguous':target?'target':'stop';break;}
+        if(target||stop){hit={outcome:target&&stop?'ambiguous':target?'target':'stop',fromMinutes:(b.t-at)/60000,throughMinutes:(b.end-at)/60000};break;}
       }
-      return {at,settledThrough:at+horizon,entry:ref.entry,target:ref.target,stop:ref.stop,outcome};
+      const outcomes=horizons.map(minutes=>hit&&hit.throughMinutes<=minutes?{minutes,...hit}:{minutes,outcome:'timeout',fromMinutes:minutes,throughMinutes:minutes});
+      return {at,settledThrough:at+horizon,entry:ref.entry,target:ref.target,stop:ref.stop,outcome:outcomes.at(-1).outcome,barMinutes:step/60000,outcomes};
     }catch{} // Insufficient earlier history is not a valid example.
   }
   return null;

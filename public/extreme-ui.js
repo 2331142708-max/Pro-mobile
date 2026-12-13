@@ -74,7 +74,7 @@
         const valid=rows.filter(x=>x&&typeof x.symbol==='string'&&Number.isFinite(x.closedAt)&&Number.isFinite(x.computedAt)&&x.closedAt<=x.computedAt).slice(0,12);
         set(mtfCompletedTitle,'后台已完成历史复核 · '+valid.length+'只（不依赖当前候选）');
         const labels={target:'先触及目标',stop:'先触及止损',ambiguous:'同根K线顺序未知',timeout:'60分钟内均未触及'};
-        set(mtfCompletedText,['最近后台计算记录，重启或缓存淘汰后可能清空；不代表当前方向或收益。',...valid.map(x=>{const e=validSettledExample(x.settledExample,x.closedAt);return x.symbol+' · 计算 '+new Date(x.computedAt).toLocaleString('zh-CN',{hour12:false})+' · K线截至 '+new Date(x.closedAt).toLocaleString('zh-CN',{hour12:false})+'\n'+(e?'已结束历史案例 '+new Date(e.at).toLocaleString('zh-CN',{hour12:false})+' · '+labels[e.outcome]+'\n历史参考 '+price(e.entry)+' · 模拟目标 '+price(e.target)+' · 模拟止损 '+price(e.stop)+'（未计成本）':'近期无匹配的已结束模拟案例');})].join('\n\n'));
+        set(mtfCompletedText,['最近后台计算记录，重启或缓存淘汰后可能清空；不代表当前方向或收益。',...valid.map(x=>{const e=validSettledExample(x.settledExample,x.closedAt);return x.symbol+' · 计算 '+new Date(x.computedAt).toLocaleString('zh-CN',{hour12:false})+' · K线截至 '+new Date(x.closedAt).toLocaleString('zh-CN',{hour12:false})+'\n'+(e?'已结束历史案例 '+new Date(e.at).toLocaleString('zh-CN',{hour12:false})+' · '+labels[e.outcome]+'\n历史参考 '+price(e.entry)+' · 模拟目标 '+price(e.target)+' · 模拟止损 '+price(e.stop)+'（未计成本）\n'+historicalHorizonText(e):'近12小时研究范围内无匹配的已结束模拟案例');})].join('\n\n'));
     }
     function currentReview(symbol){
         const item=mtfReviews.get(symbol);if(!item||item.state!=='done')return null;
@@ -92,7 +92,7 @@
         const prefix=live?'':'历史卡片 · 非当前信号\n';
         const example=valid?.value.settledExample;
         const outcomeLabels={target:'先触及目标',stop:'先触及止损',ambiguous:'同根K线均触及，顺序未知',timeout:'60分钟内均未触及'};
-        set(f.mtfExample,example?'已结束历史模拟 · '+new Date(example.at).toLocaleString('zh-CN',{hour12:false})+'\n历史参考价 '+price(example.entry)+' · 模拟目标价 '+price(example.target)+' · 模拟止损价 '+price(example.stop)+'\n历史结果：'+outcomeLabels[example.outcome]+' · 不含手续费及滑点，不是当前价格计划。':valid?'近期已结束样本无匹配案例，不生成价格。':'历史模拟价格：等待有效K线复核。');
+        set(f.mtfExample,example?'已结束历史模拟 · '+new Date(example.at).toLocaleString('zh-CN',{hour12:false})+'\n历史参考价 '+price(example.entry)+' · 模拟目标价 '+price(example.target)+' · 模拟止损价 '+price(example.stop)+'\n历史结果：'+outcomeLabels[example.outcome]+' · 不含手续费及滑点，不是当前价格计划。\n'+historicalHorizonText(example):valid?'近12小时研究范围内无匹配的已结束模拟案例，不生成价格。':'历史模拟价格：等待有效K线复核。');
         if(item?.state==='pending'){set(f.mtfText,prefix+'正在读取已收盘K线…');return;}
         if(item?.state==='queued'){set(f.mtfText,prefix+'自动排队 · 无需手动操作');return;}
         if(item?.state==='error'){set(f.mtfText,prefix+'采集暂未成功 · 自动重试：'+item.error);return;}
@@ -114,8 +114,14 @@
         for(const [symbol,seen] of mtfCandidates)if(now-seen>180000)mtfCandidates.delete(symbol);
         if(mtfCandidates.size>24){const oldest=[...mtfCandidates].sort((a,b)=>a[1]-b[1]);for(const [symbol] of oldest.slice(0,mtfCandidates.size-24))mtfCandidates.delete(symbol);}
     }
+    function historicalHorizonText(e){
+        const labels={target:'先触及目标',stop:'先触及止损',ambiguous:'同根顺序未知',timeout:'到期未触及'};
+        return '历史观察期限（非最低持仓）：'+e.outcomes.map(x=>x.minutes+'分钟 '+labels[x.outcome]+(x.outcome==='timeout'?'':'（'+x.fromMinutes+'–'+x.throughMinutes+'分钟区间）')).join(' · ')+'。触及止损不等到期限，K线无法确定精确成交时间。';
+    }
     function validSettledExample(e,closedAt){
         if(!e||!Number.isFinite(closedAt)||!Number.isFinite(e.at)||e.settledThrough!==e.at+3600000||closedAt-e.at<7200000||e.settledThrough>closedAt||![e.entry,e.target,e.stop].every(v=>Number.isFinite(v)&&v>0)||!['target','stop','ambiguous','timeout'].includes(e.outcome))return null;
+        const horizons=e.barMinutes===15?[15,30,45,60]:e.barMinutes===5?[10,15,30,45,60]:null;
+        if(!horizons||!Array.isArray(e.outcomes)||e.outcomes.length!==horizons.length||!e.outcomes.every((x,i)=>x&&x.minutes===horizons[i]&&['target','stop','ambiguous','timeout'].includes(x.outcome)&&Number.isFinite(x.fromMinutes)&&Number.isFinite(x.throughMinutes)&&x.fromMinutes>=0&&x.throughMinutes>=x.fromMinutes&&x.throughMinutes<=x.minutes&&(x.outcome==='timeout'?x.fromMinutes===x.minutes&&x.throughMinutes===x.minutes:x.throughMinutes-x.fromMinutes===e.barMinutes&&x.fromMinutes%e.barMinutes===0))||e.outcome!==e.outcomes.at(-1).outcome)return null;
         return e;
     }
     function storeMtfResult(symbol,x,attemptAt){
