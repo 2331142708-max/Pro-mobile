@@ -66,7 +66,7 @@
         return {live,history:history.slice(0,EDGE_HISTORY_LIMIT-live.length)};
     }
     const edgeCards=new Map(),edgeEmpty=create('div','edge-empty');
-    const mtfReviews=new Map(),mtfCandidates=new Map();let mtfRequestBusy=false,reviewedOnly=false,mtfNextRequest=0;
+    const mtfReviews=new Map(),mtfCandidates=new Map();let mtfRequestBusy=false,reviewedOnly=false,mtfNextRequest=0,mtfCacheBusy=false,mtfCacheNext=0,mtfCacheError='',mtfVisibleSymbols=[],mtfLiveSymbols=new Set();
     const mtfToggle=create('button','','仅看已完成数据复核');mtfToggle.type='button';mtfToggle.setAttribute('aria-pressed','false');mtfToggle.style.cssText='margin:6px 12px;padding:7px 10px;border:1px solid #8885;border-radius:6px;background:transparent;color:inherit;font:inherit';
     const mtfHint=create('p','','历史复核独立于秒级行情，近期观察自动排队读取15m/1H/4H已收盘K线；数据完整度不是交易评分。');
     edgeList.before(mtfToggle,mtfHint);
@@ -94,6 +94,8 @@
         set(f.mtfText,prefix+'已收盘历史复核 · '+x.period+' · '+new Date(x.closedAt).toLocaleString('zh-CN',{hour12:false})+'\n数据完整度 '+Math.round(count/8*100)+'/100 · '+count+'/8（非交易强度）\n'+Object.entries(labels).map(([k,label])=>label+'：'+(c[k]===true?'已计算':'缺失')).join(' · ')+'\nRSI '+fmt(v.rsi,2)+' · ATR '+price(v.atr)+' · 量比 '+fmt(v.volume,2)+'\n新闻/节假日/背离未验证；仅研究，不用于实时方向合并。');
     }
     function rememberMtf(rows,now=Date.now()){
+        mtfVisibleSymbols=[...new Set(rows.map(r=>r.row.symbol).filter(s=>typeof s==='string'&&/^[\p{L}0-9]{3,30}$/u.test(s)))].slice(0,24);
+        mtfLiveSymbols=new Set(rows.filter(r=>r.state==='live').map(r=>r.row.symbol));
         for(const r of rows){
             const symbol=r.row.symbol;
             if(typeof symbol!=='string'||! /^[\p{L}0-9]{3,30}$/u.test(symbol)||!Number.isFinite(r.seen))continue;
@@ -103,10 +105,24 @@
         for(const [symbol,seen] of mtfCandidates)if(now-seen>180000)mtfCandidates.delete(symbol);
         if(mtfCandidates.size>24){const oldest=[...mtfCandidates].sort((a,b)=>a[1]-b[1]);for(const [symbol] of oldest.slice(0,mtfCandidates.size-24))mtfCandidates.delete(symbol);}
     }
+    function storeMtfResult(symbol,x,attemptAt){
+        if(x.symbol!==symbol||x.period!=='15m'||!x.dataChecks||!Number.isFinite(x.cacheAgeMs)||x.cacheAgeMs<0||!Number.isFinite(x.closedAt)||!Number.isFinite(x.asOf)||x.closedAt>x.asOf||x.asOf-x.closedAt+x.cacheAgeMs+30000>=900000)return false;
+        const prev=currentReview(symbol);if(prev&&prev.value.asOf>x.asOf)return true;
+        mtfReviews.set(symbol,{state:'done',attemptAt,receivedAt:Date.now(),nextAt:Date.now()+30000,value:{symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:x.cacheAgeMs,checks:x.dataChecks,historicalTrend:x.historicalTrend,values:x.values||{}}});
+        return true;
+    }
+    async function readMtfCache(){
+        const now=Date.now();if(mtfCacheBusy||now<mtfCacheNext||!visible()||marketView!=='realtime'||!mtfVisibleSymbols.length)return;
+        mtfCacheBusy=true;mtfCacheNext=now+8000;
+        const symbols=mtfVisibleSymbols.slice(),wanted=new Set(symbols);
+        try{const r=await fetch('/api/pro2/mtf-cache?'+new URLSearchParams({symbols:symbols.join(',')}),{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('HTTP '+r.status);const x=await r.json();if(!Array.isArray(x.rows))throw Error('缓存响应异常');for(const v of x.rows)if(wanted.has(v.symbol))storeMtfResult(v.symbol,v,mtfReviews.get(v.symbol)?.attemptAt||now);mtfCacheError='';}
+        catch(e){mtfCacheError=String(e.message||e).slice(0,80);mtfCacheNext=Date.now()+15000;}
+        finally{mtfCacheBusy=false;while(mtfReviews.size>96)mtfReviews.delete(mtfReviews.keys().next().value);queue();}
+    }
     function autoMtf(){
         const now=Date.now();if(mtfRequestBusy||now<mtfNextRequest||!visible()||marketView!=='realtime')return;
         const eligible=[...mtfCandidates].filter(([symbol,seen])=>now-seen<=180000&&!currentReview(symbol)&&(mtfReviews.get(symbol)?.nextAt||0)<=now);
-        eligible.sort((a,b)=>(mtfReviews.get(a[0])?.attemptAt||0)-(mtfReviews.get(b[0])?.attemptAt||0)||a[1]-b[1]);
+        eligible.sort((a,b)=>Number(mtfLiveSymbols.has(b[0]))-Number(mtfLiveSymbols.has(a[0]))||(mtfReviews.get(a[0])?.attemptAt||0)-(mtfReviews.get(b[0])?.attemptAt||0)||a[1]-b[1]);
         if(eligible.length)void requestMtf(eligible[0][0]);
     }
     async function requestMtf(symbol){
@@ -116,12 +132,11 @@
             const query=new URLSearchParams({symbol,period:'15m',auto:'1'});
             const r=await fetch('/api/pro2/mtf-confirmation?'+query,{cache:'no-store',signal:AbortSignal.timeout(50000)});
             const x=await r.json();
-            if(r.status===202||r.status===429){delay=Math.max(5000,Math.min(300000,Number(x.retryMs)||15000));mtfReviews.set(symbol,{state:'queued',attemptAt,nextAt:Date.now()+delay});return;}
+            if(r.status===202||r.status===429){delay=Math.max(5000,Math.min(300000,Number(x.retryMs)||15000));if(!currentReview(symbol))mtfReviews.set(symbol,{state:'queued',attemptAt,nextAt:Date.now()+delay});return;}
             if(!r.ok){delay=Math.max(30000,Math.min(300000,Number(x.retryMs)||30000));throw Error(x.error||'接口不可用');}
-            if(x.symbol!==symbol||x.period!=='15m'||!x.dataChecks||!Number.isFinite(x.cacheAgeMs))throw Error('复核响应不匹配');
-            mtfReviews.set(symbol,{state:'done',attemptAt,receivedAt:Date.now(),nextAt:Date.now()+30000,value:{symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:x.cacheAgeMs,checks:x.dataChecks,historicalTrend:x.historicalTrend,values:x.values||{}}});
-        }catch(e){delay=Math.max(delay,30000);mtfReviews.set(symbol,{state:'error',attemptAt,nextAt:Date.now()+delay,error:String(e.message||e).slice(0,160)});}
-        finally{mtfNextRequest=Date.now()+delay;mtfRequestBusy=false;while(mtfReviews.size>48)mtfReviews.delete(mtfReviews.keys().next().value);queue();}
+            if(!storeMtfResult(symbol,x,attemptAt))throw Error('复核响应不匹配或已跨收盘窗口');
+        }catch(e){delay=Math.max(delay,30000);if(!currentReview(symbol))mtfReviews.set(symbol,{state:'error',attemptAt,nextAt:Date.now()+delay,error:String(e.message||e).slice(0,160)});}
+        finally{mtfNextRequest=Date.now()+delay;mtfRequestBusy=false;while(mtfReviews.size>96)mtfReviews.delete(mtfReviews.keys().next().value);queue();}
     }
     function makeEdgeCard(symbol){
         const card=create('article','market-row');card.dataset.edgeSymbol=symbol;card.tabIndex=0;card.setAttribute('role','button');card.setAttribute('aria-label','查看'+symbol+'分析');
@@ -186,7 +201,8 @@
         const shownLive=view.live.filter(matches).filter(r=>!reviewedOnly||dataReviewed(r)),shownHistory=reviewedOnly?[]:view.history.filter(matches);
         if(marketView==='realtime'){set($('resultsCount'),ok?shownLive.length+' 只实时观察':'实时观察待更新');}
         if(marketView!=='realtime')return;
-        rememberMtf([...view.history.filter(matches),...view.live.filter(matches)]);autoMtf();
+        rememberMtf([...view.live.filter(matches),...view.history.filter(matches)]);void readMtfCache();autoMtf();
+        set(mtfHint,'历史K线复核 · 当前卡片 '+mtfVisibleSymbols.length+' 只 · 有效缓存 '+mtfVisibleSymbols.filter(s=>!!currentReview(s)).length+' 只 · '+(mtfRequestBusy?'采集中':Date.now()<mtfNextRequest?'限速等待 '+Math.ceil((mtfNextRequest-Date.now())/1000)+'秒':'采集空闲')+(mtfCacheError?' · 缓存读取异常 '+mtfCacheError:'')+' · 数据完整度不是交易评分。');
         const ag=edgeAuditInfo?.groups,rate=g=>g?.settled?fmt(100*g.correct/g.settled,1)+'%':'—';
         set(edgeNote,'价格活跃度筛选：30秒振幅≥0.20%，10秒振幅≥0.08%，10秒内有成交≥6秒、有价格变化≥3秒；不限净资金额。规则评分非胜率；60秒模拟方向对照（本进程）'+(ag?' · 全部 '+ag.all.settled+'样本 '+rate(ag.all)+' / 旧较强 '+ag.oldStrong.settled+'样本 '+rate(ag.oldStrong)+' / 新≥70 '+ag.newHigh.settled+'样本 '+rate(ag.newHigh)+(ag.activePrice?' / 活跃筛选 '+ag.activePrice.settled+'样本 '+rate(ag.activePrice)+'（持平 '+ag.activePrice.flat+'）':'')+' · 无效 '+ag.all.invalid+(edgeAuditInfo.invalidReasons?'（'+Object.entries(edgeAuditInfo.invalidReasons).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(' / ')+'）':''):' · 等待对照样本')+'；非入场确认。');
         const rg=edgeAuditInfo?.groups;const metric=(v,n)=>n?fmt(v*100/n,3)+'%':'—';const riskLabels={activePrice:'原活跃模型（基准）',bookKnown:'盘口有复核且有原情景',bookUnknown:'盘口或原情景不足',rangeTight:'原止损距离小于30秒振幅',rangeNotTight:'原止损距离不小于30秒振幅',rangeUnknown:'止损/振幅关系未知',riskFlag:'存在衰竭、反向或数据风险标记',riskNoFlag:'未见上述风险标记（非确认）'};set(riskText,['保留原模型内部情景，停止显示实时止盈止损。下列为重启后历史对照，分组可重叠；无自动交易。','净方向变化按60秒终点减假设成本计算，不是止盈止损策略实际收益。MFE/MAE是完整60秒窗口最大有利/不利变化；盘口缺失时成本未含价差。',...Object.entries(riskLabels).map(([k,label])=>{const g=rg?.[k];if(!g)return label+'：等待样本';return label+'：已结算 '+g.settled+' / 无效 '+g.invalid+' · 原情景 '+g.scenarioCount+' · 止盈 '+g.target+' / 止损 '+g.stop+' / 同秒不明 '+g.ambiguous+' / 超时 '+g.timeout+' · 止损占比 '+(g.scenarioCount?fmt(100*g.stop/g.scenarioCount,1)+'%':'—')+' · MFE '+metric(g.mfeSum,g.excursionCount)+' / MAE '+metric(g.maeSum,g.excursionCount)+' · 终点净方向变化 '+metric(g.horizonNetSum,g.excursionCount);})].join('\n\n'));
@@ -336,7 +352,7 @@
     let previousUsable=false,lastStalePaint=0;
     function tick(){const showing=visible();if(showing!==wasVisible){wasVisible=showing;visibilityEpoch++;foregroundReady=false;previousUsable=false;nextPoll=0;if(!showing)close();notify();queue();}if(!showing)return;void poll();const ok=usable();if(ok!==previousUsable){previousUsable=ok;notify();queue();}else if(!ok&&performance.now()-lastStalePaint>=1000){lastStalePaint=performance.now();queue();}}
     setInterval(tick,250);
-    setInterval(()=>{if(visible()&&marketView==='realtime'){autoMtf();queue();}},2000);
+    setInterval(()=>{if(visible()&&marketView==='realtime'){void readMtfCache();autoMtf();queue();}},2000);
     document.addEventListener('visibilitychange',()=>{if(visible()){nextPoll=0;}tick();});
     window.addEventListener('online',()=>{nextPoll=0;tick();});
     window.addEventListener('pagehide',()=>{foregroundReady=false;wasVisible=false;visibilityEpoch++;close();});
