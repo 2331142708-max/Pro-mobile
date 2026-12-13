@@ -84,6 +84,9 @@
         const label=trend==='up'?'偏多':trend==='down'?'偏空':trend==='neutral'?'中性':'待确认';
         set(f.mtfTrend,'1H历史趋势：'+label+'（非入场信号）');f.mtfTrend.style.color=trend==='up'?'#16834b':trend==='down'?'#cf414b':'inherit';
         const prefix=live?'':'历史卡片 · 非当前信号\n';
+        const example=valid?.value.settledExample;
+        const outcomeLabels={target:'先触及目标',stop:'先触及止损',ambiguous:'同根K线均触及，顺序未知',timeout:'60分钟内均未触及'};
+        set(f.mtfExample,example?'已结束历史模拟 · '+new Date(example.at).toLocaleString('zh-CN',{hour12:false})+'\n历史参考价 '+price(example.entry)+' · 模拟目标价 '+price(example.target)+' · 模拟止损价 '+price(example.stop)+'\n历史结果：'+outcomeLabels[example.outcome]+' · 不含手续费及滑点，不是当前价格计划。':valid?'近期已结束样本无匹配案例，不生成价格。':'历史模拟价格：等待有效K线复核。');
         if(item?.state==='pending'){set(f.mtfText,prefix+'正在读取已收盘K线…');return;}
         if(item?.state==='queued'){set(f.mtfText,prefix+'自动排队 · 无需手动操作');return;}
         if(item?.state==='error'){set(f.mtfText,prefix+'采集暂未成功 · 自动重试：'+item.error);return;}
@@ -105,10 +108,14 @@
         for(const [symbol,seen] of mtfCandidates)if(now-seen>180000)mtfCandidates.delete(symbol);
         if(mtfCandidates.size>24){const oldest=[...mtfCandidates].sort((a,b)=>a[1]-b[1]);for(const [symbol] of oldest.slice(0,mtfCandidates.size-24))mtfCandidates.delete(symbol);}
     }
+    function validSettledExample(e,closedAt){
+        if(!e||!Number.isFinite(closedAt)||!Number.isFinite(e.at)||e.settledThrough!==e.at+3600000||closedAt-e.at<7200000||e.settledThrough>closedAt||![e.entry,e.target,e.stop].every(v=>Number.isFinite(v)&&v>0)||!['target','stop','ambiguous','timeout'].includes(e.outcome))return null;
+        return e;
+    }
     function storeMtfResult(symbol,x,attemptAt){
         if(x.symbol!==symbol||x.period!=='15m'||!x.dataChecks||!Number.isFinite(x.cacheAgeMs)||x.cacheAgeMs<0||!Number.isFinite(x.closedAt)||!Number.isFinite(x.asOf)||x.closedAt>x.asOf||x.asOf-x.closedAt+x.cacheAgeMs+30000>=900000)return false;
         const prev=currentReview(symbol);if(prev&&prev.value.asOf>x.asOf)return true;
-        mtfReviews.set(symbol,{state:'done',attemptAt,receivedAt:Date.now(),nextAt:Date.now()+30000,value:{symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:x.cacheAgeMs,checks:x.dataChecks,historicalTrend:x.historicalTrend,values:x.values||{}}});
+        mtfReviews.set(symbol,{state:'done',attemptAt,receivedAt:Date.now(),nextAt:Date.now()+30000,value:{symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:x.cacheAgeMs,checks:x.dataChecks,historicalTrend:x.historicalTrend,settledExample:validSettledExample(x.settledExample,x.closedAt),values:x.values||{}}});
         return true;
     }
     async function readMtfCache(){
@@ -147,9 +154,9 @@
         for(const label of ['观察价','模拟目标','模拟止损']){const cell=create('div','edge-cell'),key=create('small','',label),val=create('b');cell.append(key,val);prices.append(cell);fields.push({key,val});}
         const flow=create('div','edge-flow'),bars=[];
         for(const seconds of [10,30]){const label=create('div','edge-flow-label'),period=create('span','',seconds+'秒主动资金'),buy=create('span'),sell=create('span'),track=create('div','edge-track'),b=create('i'),s=create('i');buy.style.color='#16a34a';sell.style.color='#dc2626';label.append(period,buy,sell);track.append(b,s);flow.append(label,track);bars.push({buy,sell,b,s});}
-        const basis=create('div'),research=create('div'),foot=create('div','edge-foot');research.style.cssText='border:1px solid rgba(128,128,128,.22);border-radius:8px;padding:7px 9px;margin:6px 0;font-size:12px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;min-height:5.5em';const mtfBox=create('div'),mtfTitle=create('strong','','新模型 · 多周期历史复核'),mtfText=create('div'),mtfTrend=create('strong','','1H历史趋势：待确认');mtfTrend.style.cssText='display:block;margin:5px 0';mtfBox.style.cssText='border:1px solid #8883;border-radius:8px;padding:7px 9px;white-space:pre-line;line-height:1.65;overflow-wrap:anywhere';mtfBox.append(mtfTitle,mtfText,mtfTrend);
+        const basis=create('div'),research=create('div'),foot=create('div','edge-foot');research.style.cssText='border:1px solid rgba(128,128,128,.22);border-radius:8px;padding:7px 9px;margin:6px 0;font-size:12px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;min-height:5.5em';const mtfBox=create('div'),mtfTitle=create('strong','','新模型 · 多周期历史复核'),mtfText=create('div'),mtfTrend=create('strong','','1H历史趋势：待确认');mtfTrend.style.cssText='display:block;margin:5px 0';mtfBox.style.cssText='border:1px solid #8883;border-radius:8px;padding:7px 9px;white-space:pre-line;line-height:1.65;overflow-wrap:anywhere';const mtfExample=create('div');mtfExample.style.cssText='border-top:1px solid #8883;margin-top:6px;padding-top:6px;white-space:pre-line';mtfBox.append(mtfTitle,mtfText,mtfTrend,mtfExample);
         body.append(headline,prices,flow,basis,research,mtfBox,foot);card.append(main,side,body);
-        return {card,fav,pin,quote,time,headline,fields,bars,basis,research,foot,mtfText,mtfTrend};
+        return {card,fav,pin,quote,time,headline,fields,bars,basis,research,foot,mtfText,mtfTrend,mtfExample};
     }
     function researchCardText(x,live){
         const v=x.edge?.research,h=x.edge?.researchHealth;
