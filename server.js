@@ -1979,7 +1979,10 @@ const server=http.createServer((req,res)=>{
       if(x.asOf-x.closedAt+age+30000>=900000)continue;
       rows.push(mtfDataOnly(x,age));
     }
-    return reply(res,200,{rows,busy:mtfBusy,retryMs:Math.max(0,mtfNext-now)});
+    // Completed collection records are independent of current candidate membership.
+    // Only retrospective simulation examples, never a current price plan.
+    const completed=[...mtfCache.entries()].filter(([key,item])=>key===item.value.symbol+':15m'&&Number.isFinite(item.at)&&item.at<=now&&Number.isFinite(item.value.closedAt)&&item.value.closedAt<=item.at).sort((a,b)=>b[1].at-a[1].at).slice(0,12).map(([,item])=>({symbol:item.value.symbol,closedAt:item.value.closedAt,computedAt:item.at,settledExample:item.value.settledExample||null}));
+    return reply(res,200,{rows,completed,busy:mtfBusy,retryMs:Math.max(0,mtfNext-now)});
   }
   if(url.pathname==='/api/pro2/mtf-confirmation'){
     if(!currentUser(req))return reply(res,401,{error:'请先登录'});
