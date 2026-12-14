@@ -2003,7 +2003,7 @@ function classifyStructure(daily,four,hour,main,five){
   else if(opposite&&trendAdvance&&nearBoundary<=atr){stage=5;reason='大级别边界附近出现历史反向破位';}
   else if(opposite||hourDir!==d){stage=3;reason='小时方向分歧或局部反向破位';}
   else if(broke&&compressed&&localAligned&&!wickRisk){stage=pullLarge&&trendAdvance?4:1;reason=stage===4?'先前趋势回撤后局部历史再突破':'局部收敛后历史结构突破';}
-  else if(trendAdvance&&compressed&&!pullLarge){stage=2;reason='趋势内局部收敛整理';}
+  else if(trendAdvance&&compressed&&!pullLarge&&!broke&&!opposite){stage=2;reason='趋势内局部收敛整理';}
   else if(trendAdvance&&pullLarge){stage=3;reason='历史趋势内较大回撤';}
   else if(weakClose&&nearBoundary<=atr){stage=5;reason='接近大级别历史边界并出现反向实体';}
   else if(compressed){stage=6;reason='区间收敛但未形成清晰阶段';}
