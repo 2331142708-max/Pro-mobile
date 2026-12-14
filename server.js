@@ -16,6 +16,7 @@ const hft60Page=require('./hft60-page');
 const {createExtremeScanner,isCryptoContract}=require('./extreme-scanner');
 
 const PORT=Number(process.env.PORT||3088);
+const STRUCTURE_ONLY=true; // Pause legacy market analysis while the independent historical structure study runs.
 const ENABLE_LEGACY=false; // Five-contract mode: no legacy scanning or paper polling.
 const FIVE_SYMBOLS=Object.freeze(['BTCUSDT','BTCUSDC','ETHUSDT','ETHUSDC','ZECUSDT']);
 const allowedSymbol=s=>FIVE_SYMBOLS.includes(s);
@@ -1712,7 +1713,7 @@ function catalogRows(venue,info,tickers,t){
 }
 async function refreshPublicCatalog(){
   if(stop||catalogBusy)return;catalogBusy=true;
-  try{await Promise.all(catalogVenues.map(async v=>{
+  try{await Promise.all(catalogVenues.filter(v=>!STRUCTURE_ONLY||v.key==='binance').map(async v=>{
     const prev=publicCatalog.get(v.key);
     try{
       const info=await json(v.base+v.api+'/exchangeInfo',10000),now=Date.now();
@@ -1965,6 +1966,104 @@ function mtfDataOnly(x,age){
   const historicalTrend=checks.hour?(v.ema20>v.ema50?'up':v.ema20<v.ema50?'down':'neutral'):null;
   return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,historicalTrend,settledExample:x.settledExample||null,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
 }
+// V10 historical six-stage research. Inlined into the existing deployed server file.
+const structureState={rows:new Map(),errors:new Map(),queue:[],cut:0,total:0,processed:0,busy:false,nextAt:0,current:null,cycleDone:0};
+let structureTimer=null;
+function structureBars(raw,step,end,min){
+  if(!Array.isArray(raw))throw Error('K线响应无效');
+  const rows=raw.map(x=>({t:Number(x[0]),end:Number(x[0])+step,o:Number(x[1]),h:Number(x[2]),l:Number(x[3]),c:Number(x[4]),v:Number(x[5])})).filter(x=>x.end<=end).sort((a,b)=>a.t-b.t);
+  if(rows.length<min||rows.some((b,i)=>![b.t,b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)||b.l<=0||b.h<Math.max(b.o,b.c)||b.l>Math.min(b.o,b.c)||b.v<0||(i&&b.t!==rows[i-1].end))||rows.at(-1).end!==Math.floor(end/step)*step)throw Error('历史K线不足、过期或不连续');
+  return rows;
+}
+function classifyStructure(daily,four,hour,main,five){
+  // A deliberately simple, unvalidated translation of the qualitative video.
+  const avg=x=>x.reduce((a,b)=>a+b,0)/x.length,ema=(a,n)=>a.slice(1).reduce((p,x)=>p+2/(n+1)*(x.c-p),a[0].c);
+  const hi=a=>Math.max(...a.map(x=>x.h)),lo=a=>Math.min(...a.map(x=>x.l));
+  const sign=x=>x>0?1:x<0?-1:0;
+  const dayDir=sign(ema(daily,9)-ema(daily,20)),fourDir=sign(ema(four,9)-ema(four,20)),hourDir=sign(ema(hour,9)-ema(hour,20));
+  const d=dayDir===fourDir?fourDir:0;
+  const last=main.at(-1),prior=main.slice(-9,-1),older=main.slice(-17,-9),local=five.slice(-12),boxHigh=hi(prior),boxLow=lo(prior);
+  const tr=main.slice(-15).map((b,i,a)=>i?Math.max(b.h-b.l,Math.abs(b.h-a[i-1].c),Math.abs(b.l-a[i-1].c)):b.h-b.l).slice(1);
+  const atr=avg(tr),range=boxHigh-boxLow,priorRange=hi(older)-lo(older);
+  if(!(atr>0&&priorRange>0&&range>0))return {stage:0,reason:'结构或波动不足'};
+  const trend=d===1?'历史上行结构':d===-1?'历史下行结构':'历史趋势不一致';
+  const compressed=range<=priorRange*.8;
+  const breakUp=last.c>boxHigh,breakDown=last.c<boxLow;
+  const broke=d===1?breakUp:d===-1?breakDown:false,opposite=d===1?breakDown:d===-1?breakUp:false;
+  const localAligned=d!==0&&d*(local.at(-1).c-local[0].c)>0;
+  const recent=hour.slice(-8),earlier=hour.slice(-16,-8),trendAdvance=d===1?hi(recent)>hi(earlier):d===-1?lo(recent)<lo(earlier):false;
+  const pull=d===1?(hi(recent)-hour.at(-1).c)/hour.at(-1).c:d===-1?(hour.at(-1).c-lo(recent))/hour.at(-1).c:0;
+  const pullLarge=pull>=2*atr/last.c;
+  const nearBoundary=d===1?hi(four.slice(-20,-1))-last.c:d===-1?last.c-lo(four.slice(-20,-1)):0;
+  const weakClose=d!==0&&d*(last.c-last.o)<=0;
+  const volumeRatio=avg(main.slice(-21,-1).map(x=>x.v))>0?last.v/avg(main.slice(-21,-1).map(x=>x.v)):null;
+  const wickRisk=(last.h-last.l)>0&&Math.abs(last.c-last.o)/(last.h-last.l)<.35;
+  let stage=0,reason='结构不明确';
+  if(!d){stage=6;reason='日线和4小时趋势不一致，暂归震荡观察';}
+  else if(opposite&&trendAdvance&&nearBoundary<=atr){stage=5;reason='大级别边界附近出现历史反向破位';}
+  else if(opposite||hourDir!==d){stage=3;reason='小时方向分歧或局部反向破位';}
+  else if(broke&&compressed&&localAligned&&!wickRisk){stage=pullLarge&&trendAdvance?4:1;reason=stage===4?'先前趋势回撤后局部历史再突破':'局部收敛后历史结构突破';}
+  else if(trendAdvance&&compressed&&!pullLarge&&!broke&&!opposite){stage=2;reason='趋势内局部收敛整理';}
+  else if(trendAdvance&&pullLarge){stage=3;reason='历史趋势内较大回撤';}
+  else if(weakClose&&nearBoundary<=atr){stage=5;reason='接近大级别历史边界并出现反向实体';}
+  else if(compressed){stage=6;reason='区间收敛但未形成清晰阶段';}
+  const support=lo(four.slice(-20,-1)),resistance=hi(four.slice(-20,-1));
+  return {stage,trend,reason,compressed,localAligned,wickRisk,volumeRatio,atr,support,resistance,boxHigh,boxLow,matched:[1,2,4].includes(stage)};
+}
+function settledStructureStudy(raw,cut){
+  const minute=60000;
+  const d=structureBars(raw['1d'],1440*minute,cut,30),f=structureBars(raw['4h'],240*minute,cut,40),h=structureBars(raw['1h'],60*minute,cut,40),m=structureBars(raw['15m'],15*minute,cut,40);
+  const allFive=structureBars(raw['5m'],5*minute,cut+60*minute,36),five=allFive.filter(b=>b.end<=cut),future=allFive.filter(b=>b.t>=cut);
+  if(five.length<24||future.length!==12||future[0].t!==cut)throw Error('历史观察窗口未完整');
+  const r=classifyStructure(d,f,h,m,five),entry=m.at(-1).c;
+  const outcomes=[10,15,30,45,60].map(minutes=>{const bars=future.slice(0,minutes/5);return {minutes,change:bars.at(-1).c/entry-1,high:Math.max(...bars.map(b=>b.h)),low:Math.min(...bars.map(b=>b.l))}});
+  // Retrospective structure-boundary illustration only, with a fully closed outcome window.
+  const direction=r.trend==='历史上行结构'?1:r.trend==='历史下行结构'?-1:0;
+  const target=direction===1?r.resistance:r.support,stopLevel=direction===1?r.boxLow:r.boxHigh;
+  let example=null;
+  if(r.matched&&direction&&[entry,target,stopLevel].every(v=>Number.isFinite(v)&&v>0)&&direction*(target-entry)>0&&direction*(entry-stopLevel)>0){
+    let hit=null;
+    for(const b of future){
+      const t=direction===1?b.h>=target:b.l<=target,sl=direction===1?b.l<=stopLevel:b.h>=stopLevel;
+      if(t||sl){hit={kind:t&&sl?'ambiguous':t?'target':'stop',from:(b.t-cut)/minute,to:(b.end-cut)/minute};break;}
+    }
+    example={target,stop:stopLevel,hit:hit||{kind:'timeout',from:60,to:60}};
+  }
+  const reentered=[1,4].includes(r.stage)&&future.some(b=>direction===1?b.c<=r.boxHigh:direction===-1?b.c>=r.boxLow:false);
+  return {...r,cut,settledThrough:cut+60*minute,entry,outcomes,example,reentered};
+}
+function structureSnapshot(){
+  const x=structureState,rows=[...x.rows.values()].filter(r=>r.matched&&r.cut===x.cut).sort((a,b)=>a.symbol.localeCompare(b.symbol));
+  const stages={};for(const r of x.rows.values())if(r.cut===x.cut)stages[r.stage]=(stages[r.stage]||0)+1;
+  return {version:'v10-six-stage-history-v1',historical:true,cut:x.cut,cycleDone:x.cycleDone,total:x.total,processed:x.processed,valid:x.rows.size,failed:x.errors.size,busy:x.busy,current:x.current,nextAt:x.nextAt,stages,errors:[...x.errors.entries()].slice(-5).map(([symbol,error])=>({symbol,error})),rows};
+}
+async function structureStep(){
+  const x=structureState;if(stop||!STRUCTURE_ONLY||x.busy)return;
+  const now=Date.now(),catalog=publicCatalog.get('binance');
+  if(now<x.nextAt||!catalog?.rows?.length||catalog.error||now-catalog.at>600000)return;
+  if(!x.queue.length){
+    if(x.cut&&x.cycleDone&&now-x.cycleDone<900000)return;
+    x.cut=Math.floor((now-7200000)/900000)*900000;
+    x.queue=[...new Set(catalog.rows.map(r=>r.symbol))].sort();x.total=x.queue.length;x.processed=0;x.cycleDone=0;x.rows.clear();x.errors.clear();
+  }
+  const symbol=x.queue.shift();x.busy=true;x.current=symbol;
+  try{
+    const raw={};
+    for(const [period,limit] of [['1d',70],['4h',80],['1h',80],['15m',100],['5m',100]]){
+      if(stop)return;
+      const end=x.cut+(period==='5m'?3600000:0)-1;
+      raw[period]=await json(BINANCE+'/fapi/v1/klines?'+new URLSearchParams({symbol,interval:period,limit:String(limit),endTime:String(end)}),10000);
+    }
+    const result=settledStructureStudy(raw,x.cut);x.rows.set(symbol,{symbol,...result});
+    x.nextAt=Date.now()+2000;
+  }catch(e){const message=String(e.message||e).slice(0,140);x.errors.set(symbol,message);x.nextAt=Date.now()+(/HTTP (418|429)/.test(message)?300000:5000);}
+  finally{x.processed++;x.busy=false;x.current=null;if(!x.queue.length)x.cycleDone=Date.now();}
+}
+function startStructureStudy(){if(structureTimer)return;structureTimer=setInterval(()=>void structureStep(),2000);structureTimer.unref?.();}
+function structureCatalogSnapshot(){
+  const rows=(publicCatalog.get('binance')?.rows||[]).map(r=>({...r,price:null,priceAt:0,change24h:null,stale:true,standby:true,reason:'旧实时分析暂停 · 合约目录'}));
+  return {version:'v10-structure-priority',serverTime:Date.now(),intervalMinutes:60,symbols:rows,counts:{eligible:rows.length,loaded:0,ready:0,up:0,down:0,multiple:0},alerts:[],verification:{samples:0,pending:0},catalog:{count:rows.length,venues:[]},priorityMode:false,compact:false,structureOnly:true};
+}
 const server=http.createServer((req,res)=>{
   let url;try{url=new URL(req.url,'http://localhost')}catch{return reply(res,400,{error:'无效请求'})}
   if(!accessGate(req,res,url))return;
@@ -1978,6 +2077,16 @@ const server=http.createServer((req,res)=>{
   if(url.pathname==='/hft60'||url.pathname==='/api/hft60/research'){
     if(!isAdmin(currentUser(req)))return reply(res,403,{error:'仅管理员可查看模拟研究'});
     return url.pathname==='/hft60'?reply(res,200,hft60Page,MIME['.html']):reply(res,200,hft60.snapshot());
+  }
+  if(url.pathname==='/api/pro2/structure-study'){
+    if(!currentUser(req))return reply(res,401,{error:'请先登录'});
+    return reply(res,200,structureSnapshot());
+  }
+  if(STRUCTURE_ONLY){
+    if(url.pathname==='/api/pro2/snapshot')return reply(res,200,structureCatalogSnapshot());
+    if(url.pathname==='/api/pro2/quotes')return reply(res,200,{serverAt:Date.now(),rows:[],paused:true});
+    if(url.pathname==='/api/pro2/health')return reply(res,200,{ok:true,mode:'structure-history',legacyPaused:true});
+    if(['/api/pro2/mtf-cache','/api/pro2/mtf-confirmation','/api/pro2/extreme-signals','/api/pro2/detail','/api/pro2/classic-live','/api/pro2/quote','/api/pro2/swing'].includes(url.pathname))return reply(res,503,{paused:true,error:'旧实时分析已暂停'});
   }
   // Cache-only historical data read: never starts an upstream request.
   if(url.pathname==='/api/pro2/mtf-cache'){
@@ -2093,6 +2202,7 @@ const server=http.createServer((req,res)=>{
 });
 restoreRememberedSessions();
 server.listen(PORT,'127.0.0.1',()=>{
+  if(STRUCTURE_ONLY){void refreshPublicCatalog();catalogTimer=setInterval(refreshPublicCatalog,300000);catalogTimer.unref?.();startStructureStudy();log('V10 historical structure study active; legacy analysis paused');return;}
   extremeScanner.start();
   pro2.start();pro2Trades.start();connectBinanceWS();quantTimer=setInterval(()=>void sampleQuantHistory(),60000);quantTimer.unref?.();quantRatioTimer=setInterval(()=>void sampleQuantRatios(),3000);quantRatioTimer.unref?.();quantExtraTimer=setInterval(()=>void sampleQuantExtra(),3000);quantExtraTimer.unref?.();void sampleQuantHistory();void refreshPublicCatalog();catalogTimer=setInterval(refreshPublicCatalog,300000);catalogTimer.unref?.();alignedStudy.flush();shortStudy.flush();swingFollow.flush();horizonAudit.flush();trendReviewTimer=setInterval(sampleTrendReview,15000);trendReviewTimer.unref?.();void sampleTrendReview();shortBookTimer=setInterval(sampleStudyBook,5000);shortBookTimer.unref?.();signalLabTimer=setInterval(scanSignalLab,1000);signalLabTimer.unref?.();
   log(`合约实时数据Pro v9 本地运行: http://localhost:${PORT}`);
@@ -2104,7 +2214,7 @@ server.listen(PORT,'127.0.0.1',()=>{
   void refreshBinanceBooks();
 
 });
-function shutdown(){stop=true;extremeScanner.stop();try{hft60.stop()}catch(e){log('HFT60_STOP_ERROR')}clearInterval(binanceTimer);clearInterval(okxTimer);
+function shutdown(){stop=true;clearInterval(structureTimer);extremeScanner.stop();try{hft60.stop()}catch(e){log('HFT60_STOP_ERROR')}clearInterval(binanceTimer);clearInterval(okxTimer);
   clearTimeout(saveTimer);persistSignals();reviewHistory.save();paper.save();
   clearInterval(quantTimer);clearInterval(quantRatioTimer);clearInterval(quantExtraTimer);for(const ws of quantSockets.values())try{ws.close()}catch{};clearInterval(signalLabTimer);clearInterval(catalogTimer);clearInterval(trendReviewTimer);clearInterval(shortBookTimer);savePresence(true);shortStudy.flush();alignedStudy.flush();swingFollow.flush();horizonAudit.flush();stopPatternFeed?.();pro2.stop();pro2Trades.stop();
   for(const ctx of quoteStreams.values())try{ctx.ws.close()}catch{}
@@ -2116,7 +2226,7 @@ process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 // Feed watchdog and public REST recovery.
 let proQuotesBusy=false,proKlinesBusy=false,proLogAt=0;
 async function recoverQuotes(){
-  if(stop||proQuotesBusy||MARKETS.size===0)return;
+  if(stop||STRUCTURE_ONLY||proQuotesBusy||MARKETS.size===0)return;
   proQuotesBusy=true;
   try{
     const data=(await Promise.allSettled(LIVE_SYMBOLS.filter(symbol=>MARKETS.has(symbol)).map(symbol=>json(BINANCE+'/fapi/v1/ticker/24hr?symbol='+encodeURIComponent(symbol),12000)))).filter(x=>x.status==='fulfilled').map(x=>x.value);
@@ -2142,7 +2252,7 @@ async function recoverQuotes(){
   finally{proQuotesBusy=false}
 }
 const proWatch=setInterval(()=>{
-  if(stop)return;
+  if(stop||STRUCTURE_ONLY)return;
   const now=Date.now();
   for(const exchange of ['binance']){
     const ctx=quoteStreams.get(exchange);
