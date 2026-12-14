@@ -2042,6 +2042,23 @@ function structureConfirmations(r,h,f,m,five,cut){
 function structureGroups(r,checks){
   return {A:!!r.matched,B:!!r.matched&&checks.retest===true,C:!!r.matched&&checks.trend===true&&checks.volume===true,D:!!r.matched&&STRUCTURE_CHECK_NAMES.every(k=>checks[k]===true)};
 }
+// Grades describe completed retrospective cohorts only; not position sizing or current entry advice.
+function structureReviewGrade(r,checks,example,entry){
+  const passed=STRUCTURE_CHECK_NAMES.filter(k=>checks?.[k]===true).length;
+  const available=STRUCTURE_CHECK_NAMES.filter(k=>typeof checks?.[k]==='boolean').length;
+  const required=['retest','stability','trend','atr','space'];
+  const missing=required.filter(k=>checks?.[k]!==true);
+  const side=r.trend==='历史上行结构'?1:r.trend==='历史下行结构'?-1:0;
+  const validPrices=!!example&&side!==0&&[entry,example.target,example.stop].every(v=>Number.isFinite(v)&&v>0)&&side*(example.target-entry)>0&&side*(entry-example.stop)>0&&side*(example.target-entry)/entry>STRUCTURE_COST;
+  let grade='wait',reason='未达到严格复核条件';
+  if(!r.matched||![1,4].includes(r.stage))reason='非启动或二波启动阶段';
+  else if(available!==8)reason='复核数据不足';
+  else if(!validPrices)reason='无有效历史价格区间或空间不足以覆盖假设成本';
+  else if(missing.length)reason='必要条件未全部符合';
+  else if(passed===8){grade='medium';reason='八项完整符合，仅用于历史模拟分组';}
+  else if(passed===7){grade='light';reason='七项符合且必要条件齐全，仅用于历史模拟分组';}
+  return {grade,passed,available,missing,validPrices,reason};
+}
 function structureHistoricalReturns(example,side,entry,future){
   if(!example||!side)return null;
   return STRUCTURE_HORIZONS.map(minutes=>{
@@ -2058,7 +2075,7 @@ function structureHistoricalReturns(example,side,entry,future){
 }
 function structureGroupStats(rows){
   const groups={};
-  for(const id of ['A','B','C','D']){
+  for(const id of ['A','B','C','D','E6','E7','E8','light','medium','wait']){
     const selected=rows.filter(r=>r.groups?.[id]===true);
     groups[id]={matched:selected.length,missingPrice:selected.filter(r=>!r.researchReturns).length,horizons:STRUCTURE_HORIZONS.map(minutes=>{
       const records=selected.flatMap(r=>r.researchReturns?.filter(v=>v.minutes===minutes)||[]);
@@ -2089,7 +2106,10 @@ function settledStructureStudy(raw,cut){
   }
   const reentered=[1,4].includes(r.stage)&&future.some(b=>direction===1?b.c<=r.boxHigh:direction===-1?b.c>=r.boxLow:false);
   const checks=structureConfirmations(r,h,f,m,five,cut),groups=structureGroups(r,checks),researchReturns=structureHistoricalReturns(example,direction,entry,future);
-  return {...r,cut,settledThrough:cut+60*minute,entry,outcomes,example,reentered,checks,groups,researchReturns};
+  const reviewGrade=structureReviewGrade(r,checks,example,entry);
+  for(const count of [6,7,8])groups['E'+count]=r.matched&&reviewGrade.available===8&&reviewGrade.passed===count;
+  groups.light=reviewGrade.grade==='light';groups.medium=reviewGrade.grade==='medium';groups.wait=reviewGrade.grade==='wait'&&r.matched;
+  return {...r,cut,settledThrough:cut+60*minute,entry,outcomes,example,reentered,checks,groups,researchReturns,reviewGrade};
 }
 function structureSnapshot(){
   const x=structureState,rows=[...x.rows.values()].filter(r=>r.matched&&r.cut===x.cut).sort((a,b)=>a.symbol.localeCompare(b.symbol));

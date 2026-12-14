@@ -14,7 +14,7 @@ body[data-pro-view="detail"] .work-grid{display:block}
 body[data-pro-view="detail"] .side{display:block;width:100%}
 body:not([data-pro-view="detail"]) #detailBack{display:none}
 </style>
-<script src="/app.js?v=v10-1-history-comparison-3" defer></script>
+<script src="/app.js?v=v10-2-history-grades-4" defer></script>
 
   <style id="wechat-layout-v1">
     :root{--bg:#ededed;--paper:#fff;--text:#171717;--muted:#666;--border:#e8e8e8;--blue:#3275c9;--green:#079657;--red:#d34a50;--shadow:none;--accent:#07a85b}
@@ -291,6 +291,13 @@ body:not([data-pro-view="market"]) #extremePanel,body:not([data-pro-view="market
 .v10-meta{font-size:11px;color:#888;overflow-wrap:anywhere}
 .v10-body{grid-column:1/-1;min-width:0;border-top:1px solid #8883;padding-top:6px;display:grid;gap:6px;font-size:12px}
 .v10-headline{font-weight:700;font-size:13px}
+.v10-grade{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid #8885;border-radius:6px;padding:6px 9px;background:#8881;color:inherit}
+.v10-grade strong{font-size:13px}
+.v10-grade span{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
+.v10-grade-medium{border-color:#64748b;background:#64748b12}
+.v10-grade-light{border-color:#94a3b8;background:#94a3b812}
+.v10-grade-wait{opacity:.85}
+
 .v10-up .v10-headline,.v10-rise{color:#16a34a}
 .v10-down .v10-headline,.v10-fall{color:#dc2626}
 .v10-prices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}

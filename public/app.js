@@ -113,12 +113,13 @@
     const comp=x.comparison;if(!comp){host.textContent='四组历史模拟：等待新版后台';return;}
     const make=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=t;return e;};
     const fmt=v=>Number.isFinite(v)?(v*100).toFixed(2)+'%':'—';
-    const names={A:'A 原V10',B:'B +突破回踩',C:'C +趋势/量能',D:'D +全部八项'};
+    const names={A:'A 原V10',B:'B +突破回踩',C:'C +趋势/量能',D:'D +全部八项',E6:'恰好6/8（历史）',E7:'恰好7/8（历史）',E8:'恰好8/8（历史）',light:'历史模拟轻仓组',medium:'历史模拟中仓组',wait:'等待组（历史对照）'};
     const fragment=document.createDocumentFragment();
+    fragment.append(make('div','V10.2 分级仅为已结束历史研究分组；轻仓、中仓是实验名称，均按相同未加杠杆收益口径统计，不提供实际仓位。各组可能重叠。'));
     fragment.append(make('div','假设双边手续费与滑点合计 '+fmt(comp.cost)+'；不含资金费率。止盈止损同根触及且顺序未知的样本单列，不计净收益胜率。'));
     for(const [title,groups] of [['本轮历史样本（采集中可变化）',comp.current],['已完成非重叠轮次累计（内存） '+comp.completedCycles,comp.combined]]){
       const heading=make('strong',title);fragment.append(heading);
-      for(const id of ['A','B','C','D']){
+      for(const id of ['A','B','C','D','E6','E7','E8','light','medium','wait']){
         const g=groups?.[id];if(!g)continue;
         const block=make('details'),summary=make('summary',names[id]+' · 匹配 '+g.matched+' · 无有效价格 '+g.missingPrice);block.append(summary);
         const table=make('table');table.className='v10-group-table';const header=make('tr');
@@ -139,7 +140,7 @@
     $('structureHealth').textContent='已处理 '+x.processed+'/'+x.total+' · 有效 '+x.valid+' · 异常 '+x.failed+' · '+status+(x.cut?' · 历史截点 '+tm(x.cut):'');
     $('structureErrors').textContent=(x.errors||[]).map(v=>v.symbol+'：'+v.error).join('；');
     const ordered=rows.slice().sort((a,b)=>Number(store.pins.has(b.symbol))-Number(store.pins.has(a.symbol)));
-    const host=$('structureRows'),signature=[x.cut,store.query,store.exchange,rows.length,store.max,ordered.map(r=>r.symbol+':'+Number(store.favorites.has(r.symbol))+':'+Number(store.pins.has(r.symbol))).join(',')].join('|');if(signature===structureSignature&&host.childNodes.length)return;structureSignature=signature;host.replaceChildren();
+    const host=$('structureRows'),signature=[x.cut,store.query,store.exchange,rows.length,store.max,ordered.map(r=>r.symbol+':'+Number(store.favorites.has(r.symbol))+':'+Number(store.pins.has(r.symbol))+':'+(r.reviewGrade?.grade||'wait')+':'+(r.reviewGrade?.passed??'-')).join(',')].join('|');if(signature===structureSignature&&host.childNodes.length)return;structureSignature=signature;host.replaceChildren();
     const hp=v=>Number.isFinite(v)&&v>0?v.toLocaleString('en-US',{useGrouping:false,maximumSignificantDigits:9}):'—';
     for(const r of ordered.slice(0,store.max)){
       const make=(tag,cl,t)=>{const el=document.createElement(tag);if(cl)el.className=cl;if(t!==undefined)el.textContent=t;return el;};
@@ -152,12 +153,17 @@
       name.append(sym,star,pin);main.append(name,make('div','v10-meta','币安U本位 · 已结束研究'));
       const side=make('div','v10-side');side.append(make('strong','v10-quote',hp(r.entry)),make('div','v10-meta','历史截点 '+tm(r.cut)));
       const body=make('div','v10-body'),headline=make('div','v10-headline','历史结构 · '+r.trend+' · '+r.stage+' '+stageNames[r.stage]);body.append(headline);
+      const grade=r.reviewGrade;
+      const gradeLabel=grade?.grade==='medium'?'历史模拟 · 中仓组':grade?.grade==='light'?'历史模拟 · 轻仓组':'等待 · 历史研究';
+      const gradeBox=make('div','v10-grade v10-grade-'+(grade?.grade==='medium'?'medium':grade?.grade==='light'?'light':'wait'));
+      gradeBox.append(make('strong','',gradeLabel),make('span','',grade?grade.passed+'/8':'—/8'));
+      body.append(gradeBox,make('div','v10-meta',(grade?.reason||'等待新版复核数据')+' · 非实时入场建议'));
       const prices=make('div','v10-prices');
       for(const [label,value] of [['历史参考价',r.entry],['历史模拟目标',r.example?.target],['历史模拟止损',r.example?.stop]]){const cell=make('div','v10-cell');cell.append(make('small','',label),make('b','',hp(value)));prices.append(cell);}body.append(prices);
       body.append(make('div','v10-meta',r.example?'历史模拟价格，非当前开仓计划':'历史结构边界未形成有效价格区间，不生成价格'));
       const review=make('div','v10-review');review.append(make('strong','','新模型 · 六阶段结构复核'),make('div','',r.reason),make('div','','日线 / 4H / 1H / 15m / 5m 已收盘'),make('div','','历史支撑 '+hp(r.support)+' · 历史阻力 '+hp(r.resistance)),make('div','','收敛 '+(r.compressed?'是':'否')+' · 小周期同向 '+(r.localAligned?'是':'否')),make('div','','影线风险 '+(r.wickRisk?'有':'无')+' · 历史量比 '+(r.volumeRatio==null?'—':n(r.volumeRatio,2))));
       if([1,4].includes(r.stage))review.append(make('div','','后续收盘回到原箱体：'+(r.reentered?'是':'否')+'（事后观察）'));body.append(review);
-      const checks=make('div','v10-review');checks.append(make('strong','','V10.1 八项历史复核'));
+      const checks=make('div','v10-review');checks.append(make('strong','','V10.2 八项历史复核'));
       for(const [key,label] of Object.entries(structureChecks)){const v=r.checks?.[key];checks.append(make('div','',label+'：'+(v===true?'符合':v===false?'不符合':'缺数据')));}
       const available=Object.values(r.checks||{}).filter(v=>typeof v==='boolean').length,matched=Object.values(r.checks||{}).filter(v=>v===true).length;
       checks.append(make('div','','符合 '+matched+'/8 · 已验证 '+available+'/8 · 不等于胜率'));
