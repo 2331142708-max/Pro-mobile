@@ -1967,8 +1967,23 @@ function mtfDataOnly(x,age){
   return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,historicalTrend,settledExample:x.settledExample||null,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
 }
 // V10 historical six-stage research. Inlined into the existing deployed server file.
-const structureState={rows:new Map(),errors:new Map(),queue:[],cut:0,total:0,processed:0,busy:false,nextAt:0,current:null,cycleDone:0,completedStudies:[]};
+const structureState={rows:new Map(),errors:new Map(),queue:[],cut:0,total:0,processed:0,busy:false,nextAt:0,current:null,cycleDone:0,completedStudies:[],startedAt:0,lastProgressAt:0,lastRequestAt:0,requests:0,cacheHits:0,backoffReason:''};
 let structureTimer=null;
+const structureCandleCache=new Map();
+const STRUCTURE_REQUEST_GAP=650,STRUCTURE_CACHE_MAX=1800;
+function structureCut(now){return Math.floor((now-7200000)/900000)*900000;}
+function structureCacheKey(symbol,period){return symbol+':'+period;}
+function structureCacheEnd(period,cut){const step={'1d':86400000,'4h':14400000,'1h':3600000}[period];return step?Math.floor(cut/step)*step:null;}
+async function structureReadCandles(symbol,period,limit,cut){
+  const x=structureState,key=structureCacheKey(symbol,period),end=structureCacheEnd(period,cut),cached=structureCandleCache.get(key);
+  if(end!==null&&cached?.end===end){x.cacheHits++;return cached.raw;}
+  const delay=Math.max(0,x.lastRequestAt+STRUCTURE_REQUEST_GAP-Date.now());if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+  if(stop)throw Error('study stopped');
+  x.lastRequestAt=Date.now();x.requests++;
+  const raw=await json(BINANCE+'/fapi/v1/klines?'+new URLSearchParams({symbol,interval:period,limit:String(limit),endTime:String(cut+(period==='5m'?3600000:0)-1)}),10000);
+  if(end!==null){const step={'1d':86400000,'4h':14400000,'1h':3600000}[period];structureBars(raw,step,cut,period==='1d'?30:40);structureCandleCache.delete(key);structureCandleCache.set(key,{end,raw});if(structureCandleCache.size>STRUCTURE_CACHE_MAX)structureCandleCache.delete(structureCandleCache.keys().next().value);}
+  return raw;
+}
 function structureBars(raw,step,end,min){
   if(!Array.isArray(raw))throw Error('K线响应无效');
   const rows=raw.map(x=>({t:Number(x[0]),end:Number(x[0])+step,o:Number(x[1]),h:Number(x[2]),l:Number(x[3]),c:Number(x[4]),v:Number(x[5]),quote:x[7]==null?null:Number(x[7]),buyQuote:x[10]==null?null:Number(x[10])})).filter(x=>x.end<=end).sort((a,b)=>a.t-b.t);
@@ -2114,31 +2129,32 @@ function settledStructureStudy(raw,cut){
 function structureSnapshot(){
   const x=structureState,rows=[...x.rows.values()].filter(r=>r.matched&&r.cut===x.cut).sort((a,b)=>a.symbol.localeCompare(b.symbol));
   const stages={};for(const r of x.rows.values())if(r.cut===x.cut)stages[r.stage]=(stages[r.stage]||0)+1;
-  return {version:'v10-six-stage-history-v1',historical:true,comparison:{cost:STRUCTURE_COST,current:structureGroupStats([...x.rows.values()]),completedCycles:x.completedStudies.length,combined:structureGroupStats(x.completedStudies.flatMap(c=>c.rows))},cut:x.cut,cycleDone:x.cycleDone,total:x.total,processed:x.processed,valid:x.rows.size,failed:x.errors.size,busy:x.busy,current:x.current,nextAt:x.nextAt,stages,errors:[...x.errors.entries()].slice(-5).map(([symbol,error])=>({symbol,error})),rows};
+  return {version:'v10-six-stage-history-v1',historical:true,comparison:{cost:STRUCTURE_COST,current:structureGroupStats([...x.rows.values()]),completedCycles:x.completedStudies.length,combined:structureGroupStats(x.completedStudies.flatMap(c=>c.rows))},serverAt:Date.now(),nextCut:structureCut(Date.now()),startedAt:x.startedAt,lastProgressAt:x.lastProgressAt,requests:x.requests,cacheHits:x.cacheHits,backoffReason:x.backoffReason,cut:x.cut,cycleDone:x.cycleDone,total:x.total,processed:x.processed,valid:x.rows.size,failed:x.errors.size,busy:x.busy,current:x.current,nextAt:x.nextAt,stages,errors:[...x.errors.entries()].slice(-5).map(([symbol,error])=>({symbol,error})),rows};
 }
 async function structureStep(){
   const x=structureState;if(stop||!STRUCTURE_ONLY||x.busy)return;
   const now=Date.now(),catalog=publicCatalog.get('binance');
-  if(now<x.nextAt||!catalog?.rows?.length||catalog.error||now-catalog.at>600000)return;
+  if(now<x.nextAt)return;
+  x.backoffReason='';
   if(!x.queue.length){
-    if(x.cut&&x.cycleDone&&now-x.cycleDone<900000)return;
-    x.cut=Math.floor((now-7200000)/900000)*900000;
-    x.queue=[...new Set(catalog.rows.map(r=>r.symbol))].sort();x.total=x.queue.length;x.processed=0;x.cycleDone=0;x.rows.clear();x.errors.clear();
+    const cut=structureCut(now);
+    if(x.cut&&cut<=x.cut)return;
+    if(!catalog?.rows?.length||catalog.error||now-catalog.at>600000){x.backoffReason='等待有效合约目录';return;}
+    x.cut=cut;x.queue=[...new Set(catalog.rows.map(r=>r.symbol))].sort();x.total=x.queue.length;x.processed=0;x.cycleDone=0;x.startedAt=now;x.lastProgressAt=now;x.requests=0;x.cacheHits=0;x.rows.clear();x.errors.clear();
   }
   const symbol=x.queue.shift();x.busy=true;x.current=symbol;
   try{
     const raw={};
     for(const [period,limit] of [['1d',70],['4h',80],['1h',80],['15m',100],['5m',100]]){
       if(stop)return;
-      const end=x.cut+(period==='5m'?3600000:0)-1;
-      raw[period]=await json(BINANCE+'/fapi/v1/klines?'+new URLSearchParams({symbol,interval:period,limit:String(limit),endTime:String(end)}),10000);
+      raw[period]=await structureReadCandles(symbol,period,limit,x.cut);
     }
-    const result=settledStructureStudy(raw,x.cut);x.rows.set(symbol,{symbol,...result});
-    x.nextAt=Date.now()+2000;
-  }catch(e){const message=String(e.message||e).slice(0,140);x.errors.set(symbol,message);x.nextAt=Date.now()+(/HTTP (418|429)/.test(message)?300000:5000);}
-  finally{x.processed++;x.busy=false;x.current=null;if(!x.queue.length){x.cycleDone=Date.now();const last=x.completedStudies.at(-1);if(!last||x.cut-last.cut>=3600000){x.completedStudies.push({cut:x.cut,rows:[...x.rows.values()].filter(r=>r.matched).map(r=>({groups:r.groups,researchReturns:r.researchReturns}))});if(x.completedStudies.length>24)x.completedStudies.shift();}}}
+    const result=settledStructureStudy(raw,x.cut);x.rows.set(symbol,{symbol,...result,computedAt:Date.now()});
+    x.nextAt=Date.now();
+  }catch(e){const message=String(e.message||e).slice(0,140);x.errors.set(symbol,message);const wait=/HTTP 418/.test(message)?900000:/HTTP 429/.test(message)?300000:5000;x.nextAt=Date.now()+wait;x.backoffReason=message;}
+  finally{x.processed++;x.lastProgressAt=Date.now();x.busy=false;x.current=null;if(!x.queue.length){x.cycleDone=Date.now();const last=x.completedStudies.at(-1);if(!last||x.cut-last.cut>=3600000){x.completedStudies.push({cut:x.cut,rows:[...x.rows.values()].filter(r=>r.matched).map(r=>({groups:r.groups,researchReturns:r.researchReturns}))});if(x.completedStudies.length>24)x.completedStudies.shift();}}}
 }
-function startStructureStudy(){if(structureTimer)return;structureTimer=setInterval(()=>void structureStep(),2000);structureTimer.unref?.();}
+function startStructureStudy(){if(structureTimer)return;structureTimer=setInterval(()=>void structureStep(),250);structureTimer.unref?.();}
 function structureCatalogSnapshot(){
   const rows=(publicCatalog.get('binance')?.rows||[]).map(r=>({...r,price:null,priceAt:0,change24h:null,stale:true,standby:true,reason:'旧实时分析暂停 · 合约目录'}));
   return {version:'v10-structure-priority',serverTime:Date.now(),intervalMinutes:60,symbols:rows,counts:{eligible:rows.length,loaded:0,ready:0,up:0,down:0,multiple:0},alerts:[],verification:{samples:0,pending:0},catalog:{count:rows.length,venues:[]},priorityMode:false,compact:false,structureOnly:true};
