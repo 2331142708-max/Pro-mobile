@@ -1976,12 +1976,13 @@ function structureCacheKey(symbol,period){return symbol+':'+period;}
 function structureCacheEnd(period,cut){const step={'1d':86400000,'4h':14400000,'1h':3600000}[period];return step?Math.floor(cut/step)*step:null;}
 async function structureReadCandles(symbol,period,limit,cut){
   const x=structureState,key=structureCacheKey(symbol,period),end=structureCacheEnd(period,cut),cached=structureCandleCache.get(key);
-  if(end!==null&&cached?.end===end){x.cacheHits++;return cached.raw;}
+  const aligned=cut===end;
+  if(end!==null&&cached?.end===end&&cached.aligned===aligned){x.cacheHits++;return cached.raw;}
   const delay=Math.max(0,x.lastRequestAt+STRUCTURE_REQUEST_GAP-Date.now());if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
   if(stop)throw Error('study stopped');
   x.lastRequestAt=Date.now();x.requests++;
   const raw=await json(BINANCE+'/fapi/v1/klines?'+new URLSearchParams({symbol,interval:period,limit:String(limit),endTime:String(cut+(period==='5m'?3600000:0)-1)}),10000);
-  if(end!==null){const step={'1d':86400000,'4h':14400000,'1h':3600000}[period];structureBars(raw,step,cut,period==='1d'?30:40);structureCandleCache.delete(key);structureCandleCache.set(key,{end,raw});if(structureCandleCache.size>STRUCTURE_CACHE_MAX)structureCandleCache.delete(structureCandleCache.keys().next().value);}
+  if(end!==null){const step={'1d':86400000,'4h':14400000,'1h':3600000}[period];structureBars(raw,step,cut,period==='1d'?30:40);structureCandleCache.delete(key);structureCandleCache.set(key,{end,aligned,raw:raw.filter(row=>Number(row[0])+step<=end)});if(structureCandleCache.size>STRUCTURE_CACHE_MAX)structureCandleCache.delete(structureCandleCache.keys().next().value);}
   return raw;
 }
 function structureBars(raw,step,end,min){
