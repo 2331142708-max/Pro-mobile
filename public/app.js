@@ -105,7 +105,7 @@
       if(e!==cursor)root.insertBefore(e,cursor); cursor=e.nextElementSibling;
     }
   }
-  let structureBusy=false,structureData=null,structurePollAt=0;
+  let structureBusy=false,structureData=null,structurePollAt=0,structureSignature='';
   const stageNames={0:'结构不明确',1:'行情启动',2:'小分歧',3:'大分歧',4:'二波启动',5:'末期反转观察',6:'末期震荡'};
   function drawStructure(){
     if(store.filter!=='structure')return;
@@ -115,8 +115,8 @@
     const status=x.total===0?'等待合约目录':x.busy?'采集中：'+x.current:x.cycleDone?'本轮结束':x.nextAt>Date.now()?'排队或退避':'等待下一项';
     $('structureHealth').textContent='已处理 '+x.processed+'/'+x.total+' · 有效 '+x.valid+' · 异常 '+x.failed+' · '+status+(x.cut?' · 历史截点 '+tm(x.cut):'');
     $('structureErrors').textContent=(x.errors||[]).map(v=>v.symbol+'：'+v.error).join('；');
-    const host=$('structureRows');host.replaceChildren();
-    for(const r of rows){
+    const host=$('structureRows'),signature=[x.cut,store.query,store.exchange,rows.length,store.max,rows.map(r=>r.symbol).join(',')].join('|');if(signature===structureSignature&&host.childNodes.length)return;structureSignature=signature;host.replaceChildren();
+    for(const r of rows.slice(0,store.max)){
       const card=document.createElement('article');card.className='v10-structure-card';
       const add=(t,cls)=>{const el=document.createElement('div');if(cls)el.className=cls;el.textContent=t;card.append(el);};
       const head=document.createElement('strong');head.textContent=r.symbol+' · '+r.stage+' '+stageNames[r.stage];card.append(head);
@@ -125,9 +125,12 @@
       add('历史支撑 '+price(r.support)+' · 历史阻力 '+price(r.resistance),'v10-meta');
       add('收敛 '+(r.compressed?'是':'否')+' · 小周期同向 '+(r.localAligned?'是':'否')+' · 影线风险 '+(r.wickRisk?'有':'无')+' · 历史量比 '+(r.volumeRatio==null?'—':n(r.volumeRatio,2)),'v10-meta');
       add('历史参考价 '+price(r.entry)+'（非当前入场）');
+      if(r.example){const labels={target:'先触及历史目标',stop:'先触及历史止损',ambiguous:'同根K线触及，顺序未知',timeout:'60分钟未触及'};add('历史模拟目标 '+price(r.example.target)+' · 历史模拟止损 '+price(r.example.stop));add('已结束结果 '+labels[r.example.hit.kind]+' · '+r.example.hit.from+'–'+r.example.hit.to+'分钟','v10-meta');}else add('历史结构边界未形成有效价格区间，不生成价格','v10-meta');
+      if([1,4].includes(r.stage))add('后续收盘回到原箱体：'+(r.reentered?'是':'否')+'（事后观察）','v10-meta');
       for(const o of r.outcomes)add(o.minutes+'分钟实际历史变动 '+n(o.change*100,2)+'% · 区间 '+price(o.low)+' – '+price(o.high),'v10-meta');
       add('已结束观察 · 不含交易成本 · 规则阈值未经验证','v10-meta');host.append(card);
     }
+    if(rows.length>store.max){const more=document.createElement('button');more.type='button';more.className='more';more.textContent='加载更多历史案例';more.onclick=()=>{store.max+=50;drawStructure();};host.append(more);}
     if(!rows.length){const el=document.createElement('div');el.className='empty';el.textContent=x.total===0?'等待历史数据目录':x.cycleDone?'本轮没有符合筛选规则的历史样本':'本轮暂未发现匹配的历史样本';host.append(el);}
   }
   async function refreshStructure(){
