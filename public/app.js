@@ -115,20 +115,29 @@
     const status=x.total===0?'等待合约目录':x.busy?'采集中：'+x.current:x.cycleDone?'本轮结束':x.nextAt>Date.now()?'排队或退避':'等待下一项';
     $('structureHealth').textContent='已处理 '+x.processed+'/'+x.total+' · 有效 '+x.valid+' · 异常 '+x.failed+' · '+status+(x.cut?' · 历史截点 '+tm(x.cut):'');
     $('structureErrors').textContent=(x.errors||[]).map(v=>v.symbol+'：'+v.error).join('；');
-    const host=$('structureRows'),signature=[x.cut,store.query,store.exchange,rows.length,store.max,rows.map(r=>r.symbol).join(',')].join('|');if(signature===structureSignature&&host.childNodes.length)return;structureSignature=signature;host.replaceChildren();
-    for(const r of rows.slice(0,store.max)){
-      const card=document.createElement('article');card.className='v10-structure-card';
-      const add=(t,cls)=>{const el=document.createElement('div');if(cls)el.className=cls;el.textContent=t;card.append(el);};
-      const head=document.createElement('strong');head.textContent=r.symbol+' · '+r.stage+' '+stageNames[r.stage];card.append(head);
-      add(r.trend+' · '+r.reason);add('历史截点 '+tm(r.cut)+' · 已结束至 '+tm(r.settledThrough),'v10-meta');
-      add('日线 / 4H / 1H / 15m / 5m 已收盘历史研究','v10-meta');
-      add('历史支撑 '+price(r.support)+' · 历史阻力 '+price(r.resistance),'v10-meta');
-      add('收敛 '+(r.compressed?'是':'否')+' · 小周期同向 '+(r.localAligned?'是':'否')+' · 影线风险 '+(r.wickRisk?'有':'无')+' · 历史量比 '+(r.volumeRatio==null?'—':n(r.volumeRatio,2)),'v10-meta');
-      add('历史参考价 '+price(r.entry)+'（非当前入场）');
-      if(r.example){const labels={target:'先触及历史目标',stop:'先触及历史止损',ambiguous:'同根K线触及，顺序未知',timeout:'60分钟未触及'};add('历史模拟目标 '+price(r.example.target)+' · 历史模拟止损 '+price(r.example.stop));add('已结束结果 '+labels[r.example.hit.kind]+' · '+r.example.hit.from+'–'+r.example.hit.to+'分钟','v10-meta');}else add('历史结构边界未形成有效价格区间，不生成价格','v10-meta');
-      if([1,4].includes(r.stage))add('后续收盘回到原箱体：'+(r.reentered?'是':'否')+'（事后观察）','v10-meta');
-      for(const o of r.outcomes)add(o.minutes+'分钟实际历史变动 '+n(o.change*100,2)+'% · 区间 '+price(o.low)+' – '+price(o.high),'v10-meta');
-      add('已结束观察 · 不含交易成本 · 规则阈值未经验证','v10-meta');host.append(card);
+    const ordered=rows.slice().sort((a,b)=>Number(store.pins.has(b.symbol))-Number(store.pins.has(a.symbol)));
+    const host=$('structureRows'),signature=[x.cut,store.query,store.exchange,rows.length,store.max,ordered.map(r=>r.symbol+':'+Number(store.favorites.has(r.symbol))+':'+Number(store.pins.has(r.symbol))).join(',')].join('|');if(signature===structureSignature&&host.childNodes.length)return;structureSignature=signature;host.replaceChildren();
+    const hp=v=>Number.isFinite(v)&&v>0?v.toLocaleString('en-US',{useGrouping:false,maximumSignificantDigits:9}):'—';
+    for(const r of ordered.slice(0,store.max)){
+      const make=(tag,cl,t)=>{const el=document.createElement(tag);if(cl)el.className=cl;if(t!==undefined)el.textContent=t;return el;};
+      const tone=r.trend==='历史上行结构'?'up':r.trend==='历史下行结构'?'down':'neutral';
+      const card=make('article','v10-structure-card v10-'+tone+(store.pins.has(r.symbol)?' v10-pinned':''));
+      const main=make('div','v10-main'),name=make('div','v10-name'),sym=make('strong','v10-symbol',r.symbol);
+      const star=make('button','mini-btn star'+(store.favorites.has(r.symbol)?' active':''),store.favorites.has(r.symbol)?'★':'☆'),pin=make('button','mini-btn'+(store.pins.has(r.symbol)?' active':''),store.pins.has(r.symbol)?'◆':'◇');
+      star.type=pin.type='button';star.setAttribute('aria-label',store.favorites.has(r.symbol)?'取消自选':'加入自选');pin.setAttribute('aria-label',store.pins.has(r.symbol)?'取消置顶':'蓝色置顶');
+      star.onclick=()=>{if(validMarketKey(r.symbol))toggleFavorite(r.symbol);};pin.onclick=()=>{if(validMarketKey(r.symbol))togglePin(r.symbol);};
+      name.append(sym,star,pin);main.append(name,make('div','v10-meta','币安U本位 · 已结束研究'));
+      const side=make('div','v10-side');side.append(make('strong','v10-quote',hp(r.entry)),make('div','v10-meta','历史截点 '+tm(r.cut)));
+      const body=make('div','v10-body'),headline=make('div','v10-headline','历史结构 · '+r.trend+' · '+r.stage+' '+stageNames[r.stage]);body.append(headline);
+      const prices=make('div','v10-prices');
+      for(const [label,value] of [['历史参考价',r.entry],['历史模拟目标',r.example?.target],['历史模拟止损',r.example?.stop]]){const cell=make('div','v10-cell');cell.append(make('small','',label),make('b','',hp(value)));prices.append(cell);}body.append(prices);
+      body.append(make('div','v10-meta',r.example?'历史模拟价格，非当前开仓计划':'历史结构边界未形成有效价格区间，不生成价格'));
+      const review=make('div','v10-review');review.append(make('strong','','新模型 · 六阶段结构复核'),make('div','',r.reason),make('div','','日线 / 4H / 1H / 15m / 5m 已收盘'),make('div','','历史支撑 '+hp(r.support)+' · 历史阻力 '+hp(r.resistance)),make('div','','收敛 '+(r.compressed?'是':'否')+' · 小周期同向 '+(r.localAligned?'是':'否')),make('div','','影线风险 '+(r.wickRisk?'有':'无')+' · 历史量比 '+(r.volumeRatio==null?'—':n(r.volumeRatio,2))));
+      if([1,4].includes(r.stage))review.append(make('div','','后续收盘回到原箱体：'+(r.reentered?'是':'否')+'（事后观察）'));body.append(review);
+      const result=make('div','v10-review');result.append(make('strong','','已结束历史结果 · '+tm(r.settledThrough)));
+      if(r.example){const labels={target:'先触及历史目标',stop:'先触及历史止损',ambiguous:'同根K线触及，顺序未知',timeout:'60分钟未触及'};result.append(make('div','',labels[r.example.hit.kind]+' · '+r.example.hit.from+'–'+r.example.hit.to+'分钟'));}
+      for(const o of r.outcomes){const line=make('div','v10-outcome'),pct=make('b',o.change>0?'v10-rise':o.change<0?'v10-fall':'', (o.change>0?'+':'')+n(o.change*100,2)+'%');line.append(make('span','',o.minutes+'分钟'),pct,make('small','',hp(o.low)+' – '+hp(o.high)));result.append(line);}body.append(result);
+      body.append(make('div','v10-meta','已结束观察 · 不含交易成本 · 规则阈值未经验证'));card.append(main,side,body);host.append(card);
     }
     if(rows.length>store.max){const more=document.createElement('button');more.type='button';more.className='more';more.textContent='加载更多历史案例';more.onclick=()=>{store.max+=50;drawStructure();};host.append(more);}
     if(!rows.length){const el=document.createElement('div');el.className='empty';el.textContent=x.total===0?'等待历史数据目录':x.cycleDone?'本轮没有符合筛选规则的历史样本':'本轮暂未发现匹配的历史样本';host.append(el);}
