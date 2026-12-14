@@ -2017,8 +2017,20 @@ function settledStructureStudy(raw,cut){
   if(five.length<24||future.length!==12||future[0].t!==cut)throw Error('历史观察窗口未完整');
   const r=classifyStructure(d,f,h,m,five),entry=m.at(-1).c;
   const outcomes=[10,15,30,45,60].map(minutes=>{const bars=future.slice(0,minutes/5);return {minutes,change:bars.at(-1).c/entry-1,high:Math.max(...bars.map(b=>b.h)),low:Math.min(...bars.map(b=>b.l))}});
-  // Report actually observed future changes, not current or hypothetical trade orders.
-  return {...r,cut,settledThrough:cut+60*minute,entry,outcomes};
+  // Retrospective structure-boundary illustration only, with a fully closed outcome window.
+  const direction=r.trend==='历史上行结构'?1:r.trend==='历史下行结构'?-1:0;
+  const target=direction===1?r.resistance:r.support,stopLevel=direction===1?r.boxLow:r.boxHigh;
+  let example=null;
+  if(r.matched&&direction&&[entry,target,stopLevel].every(v=>Number.isFinite(v)&&v>0)&&direction*(target-entry)>0&&direction*(entry-stopLevel)>0){
+    let hit=null;
+    for(const b of future){
+      const t=direction===1?b.h>=target:b.l<=target,sl=direction===1?b.l<=stopLevel:b.h>=stopLevel;
+      if(t||sl){hit={kind:t&&sl?'ambiguous':t?'target':'stop',from:(b.t-cut)/minute,to:(b.end-cut)/minute};break;}
+    }
+    example={target,stop:stopLevel,hit:hit||{kind:'timeout',from:60,to:60}};
+  }
+  const reentered=[1,4].includes(r.stage)&&future.some(b=>direction===1?b.c<=r.boxHigh:direction===-1?b.c>=r.boxLow:false);
+  return {...r,cut,settledThrough:cut+60*minute,entry,outcomes,example,reentered};
 }
 function structureSnapshot(){
   const x=structureState,rows=[...x.rows.values()].filter(r=>r.matched&&r.cut===x.cut).sort((a,b)=>a.symbol.localeCompare(b.symbol));
