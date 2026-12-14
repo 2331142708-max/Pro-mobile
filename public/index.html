@@ -14,7 +14,7 @@ body[data-pro-view="detail"] .work-grid{display:block}
 body[data-pro-view="detail"] .side{display:block;width:100%}
 body:not([data-pro-view="detail"]) #detailBack{display:none}
 </style>
-<script src="/app.js?v=v10-structure-cards-2" defer></script>
+<script src="/app.js?v=v10-1-history-comparison-3" defer></script>
 
   <style id="wechat-layout-v1">
     :root{--bg:#ededed;--paper:#fff;--text:#171717;--muted:#666;--border:#e8e8e8;--blue:#3275c9;--green:#079657;--red:#d34a50;--shadow:none;--accent:#07a85b}
@@ -272,6 +272,13 @@ body:not([data-pro-view="market"]) #extremePanel,body:not([data-pro-view="market
 #v9-structure-panel{padding:8px 0;line-height:1.45}
 #v9-structure-panel>h3,#v9-structure-panel>p,#structureHealth,#structureErrors{margin:5px 12px}
 #structureRows{font-variant-numeric:tabular-nums}
+#structureComparison{margin:8px 12px;padding:9px;border:1px solid #8883;border-radius:8px;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+#structureComparison>strong{display:block;margin-top:9px}
+#structureComparison details{border-top:1px solid #8882;padding:4px 0}
+#structureComparison summary{cursor:pointer;font-weight:600}
+.v10-group-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:10px}
+.v10-group-table th,.v10-group-table td{border-bottom:1px solid #8882;text-align:right;padding:4px 2px;white-space:normal}
+.v10-group-table th:first-child,.v10-group-table td:first-child{text-align:left}
 .v10-structure-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(90px,auto);gap:8px;padding:12px;border-left:4px solid #999;border-bottom:1px solid #8883;align-items:start;min-width:0;transition:none}
 .v10-structure-card.v10-up{background:rgba(22,163,74,.07);border-left-color:#16a34a}
 .v10-structure-card.v10-down{background:rgba(220,38,38,.07);border-left-color:#dc2626}
@@ -296,7 +303,7 @@ body:not([data-pro-view="market"]) #extremePanel,body:not([data-pro-view="market
 .v10-outcome small{text-align:right;color:#888;overflow-wrap:anywhere;font-size:10px}
 @media(max-width:360px){.v10-structure-card{padding:9px;grid-template-columns:minmax(0,1fr) minmax(75px,auto)}.v10-cell{padding:4px}.v10-cell small{font-size:10px}.v10-cell b{font-size:12px}.v10-outcome{grid-template-columns:44px 48px minmax(0,1fr)}}
 </style>
-<section id="v9-structure-panel" aria-label="六阶段历史结构研究"><h3>新模型 · V10 六阶段结构</h3><p style="font-size:12px">独立历史研究 · 仅筛选阶段1、2、4的已结束样本；不作为实时开仓信号。旧实时分析已暂停。</p><div id="structureHealth" role="status">等待后台采集…</div><div id="structureErrors" style="font-size:12px"></div><div id="structureRows"></div></section>
+<section id="v9-structure-panel" aria-label="六阶段历史结构研究"><h3>新模型 · V10 六阶段结构</h3><p style="font-size:12px">独立历史研究 · 仅筛选阶段1、2、4的已结束样本；不作为实时开仓信号。旧实时分析已暂停。</p><div id="structureHealth" role="status">等待后台采集…</div><div id="structureErrors" style="font-size:12px"></div><section id="structureComparison" aria-label="四组历史模拟对照">等待历史模拟统计…</section><div id="structureRows"></div></section>
 <section id="v9-paused-panel"><h3>实时分析已暂停</h3><p>原模型、历史记录和栏目入口保留；不再运行旧实时分析。当前资源优先用于新模型历史研究。</p></section>
 
 
