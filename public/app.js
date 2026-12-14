@@ -107,9 +107,32 @@
   }
   let structureBusy=false,structureData=null,structurePollAt=0,structureSignature='';
   const stageNames={0:'结构不明确',1:'行情启动',2:'小分歧',3:'大分歧',4:'二波启动',5:'末期反转观察',6:'末期震荡'};
+  const structureChecks={retest:'突破回踩',stability:'5分钟企稳',trend:'1H/4H趋势共振',volume:'量能持续',vwap:'UTC日内VWAP',cvd:'主动成交额差（CVD近似）',atr:'ATR波动率',space:'历史边界空间'};
+  function drawStructureComparison(x){
+    const host=$('structureComparison');if(!host)return;
+    const comp=x.comparison;if(!comp){host.textContent='四组历史模拟：等待新版后台';return;}
+    const make=(tag,t)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=t;return e;};
+    const fmt=v=>Number.isFinite(v)?(v*100).toFixed(2)+'%':'—';
+    const names={A:'A 原V10',B:'B +突破回踩',C:'C +趋势/量能',D:'D +全部八项'};
+    const fragment=document.createDocumentFragment();
+    fragment.append(make('div','假设双边手续费与滑点合计 '+fmt(comp.cost)+'；不含资金费率。止盈止损同根触及且顺序未知的样本单列，不计净收益胜率。'));
+    for(const [title,groups] of [['本轮历史样本（采集中可变化）',comp.current],['已完成非重叠轮次累计（内存） '+comp.completedCycles,comp.combined]]){
+      const heading=make('strong',title);fragment.append(heading);
+      for(const id of ['A','B','C','D']){
+        const g=groups?.[id];if(!g)continue;
+        const block=make('details'),summary=make('summary',names[id]+' · 匹配 '+g.matched+' · 无有效价格 '+g.missingPrice);block.append(summary);
+        const table=make('table');table.className='v10-group-table';const header=make('tr');
+        for(const label of ['期限','有效数','净胜率','均值','目标/止损/到期/歧义'])header.append(make('th',label));table.append(header);
+        for(const row of g.horizons){const tr=make('tr');for(const cell of [row.minutes+'m',String(row.n),fmt(row.winRate),fmt(row.meanNet),[row.target,row.stop,row.timeout,row.ambiguous].join('/')])tr.append(make('td',cell));table.append(tr);}
+        block.append(table);fragment.append(block);
+      }
+    }
+    const signature=JSON.stringify(comp);if(host.dataset.signature!==signature){const open=[...host.querySelectorAll('details')].map(e=>e.open);host.replaceChildren(fragment);[...host.querySelectorAll('details')].forEach((e,i)=>{e.open=open[i]??(i===0);});host.dataset.signature=signature;}
+  }
   function drawStructure(){
     if(store.filter!=='structure')return;
     const x=structureData;if(!x)return;
+    drawStructureComparison(x);
     const rows=x.rows.filter(r=>(!store.query||r.symbol.toLowerCase().includes(store.query))&&store.exchange!=='coin');
     $('structureNum').textContent=x.rows.length;$('resultsCount').textContent=rows.length+' 个历史案例';
     const status=x.total===0?'等待合约目录':x.busy?'采集中：'+x.current:x.cycleDone?'本轮结束':x.nextAt>Date.now()?'排队或退避':'等待下一项';
@@ -134,6 +157,11 @@
       body.append(make('div','v10-meta',r.example?'历史模拟价格，非当前开仓计划':'历史结构边界未形成有效价格区间，不生成价格'));
       const review=make('div','v10-review');review.append(make('strong','','新模型 · 六阶段结构复核'),make('div','',r.reason),make('div','','日线 / 4H / 1H / 15m / 5m 已收盘'),make('div','','历史支撑 '+hp(r.support)+' · 历史阻力 '+hp(r.resistance)),make('div','','收敛 '+(r.compressed?'是':'否')+' · 小周期同向 '+(r.localAligned?'是':'否')),make('div','','影线风险 '+(r.wickRisk?'有':'无')+' · 历史量比 '+(r.volumeRatio==null?'—':n(r.volumeRatio,2))));
       if([1,4].includes(r.stage))review.append(make('div','','后续收盘回到原箱体：'+(r.reentered?'是':'否')+'（事后观察）'));body.append(review);
+      const checks=make('div','v10-review');checks.append(make('strong','','V10.1 八项历史复核'));
+      for(const [key,label] of Object.entries(structureChecks)){const v=r.checks?.[key];checks.append(make('div','',label+'：'+(v===true?'符合':v===false?'不符合':'缺数据')));}
+      const available=Object.values(r.checks||{}).filter(v=>typeof v==='boolean').length,matched=Object.values(r.checks||{}).filter(v=>v===true).length;
+      checks.append(make('div','','符合 '+matched+'/8 · 已验证 '+available+'/8 · 不等于胜率'));
+      checks.append(make('div','','所属历史对照组：'+(Object.keys(r.groups||{}).filter(k=>r.groups[k]).join(' / ')||'—')));body.append(checks);
       const result=make('div','v10-review');result.append(make('strong','','已结束历史结果 · '+tm(r.settledThrough)));
       if(r.example){const labels={target:'先触及历史目标',stop:'先触及历史止损',ambiguous:'同根K线触及，顺序未知',timeout:'60分钟未触及'};result.append(make('div','',labels[r.example.hit.kind]+' · '+r.example.hit.from+'–'+r.example.hit.to+'分钟'));}
       for(const o of r.outcomes){const line=make('div','v10-outcome'),pct=make('b',o.change>0?'v10-rise':o.change<0?'v10-fall':'', (o.change>0?'+':'')+n(o.change*100,2)+'%');line.append(make('span','',o.minutes+'分钟'),pct,make('small','',hp(o.low)+' – '+hp(o.high)));result.append(line);}body.append(result);
