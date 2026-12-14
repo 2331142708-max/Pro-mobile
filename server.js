@@ -1967,11 +1967,11 @@ function mtfDataOnly(x,age){
   return {symbol:x.symbol,period:x.period,closedAt:x.closedAt,asOf:x.asOf,cacheAgeMs:age,dataChecks:checks,historicalTrend,settledExample:x.settledExample||null,values:{rsi:v.rsi,atr:v.atr,volume:v.volume}};
 }
 // V10 historical six-stage research. Inlined into the existing deployed server file.
-const structureState={rows:new Map(),errors:new Map(),queue:[],cut:0,total:0,processed:0,busy:false,nextAt:0,current:null,cycleDone:0};
+const structureState={rows:new Map(),errors:new Map(),queue:[],cut:0,total:0,processed:0,busy:false,nextAt:0,current:null,cycleDone:0,completedStudies:[]};
 let structureTimer=null;
 function structureBars(raw,step,end,min){
   if(!Array.isArray(raw))throw Error('K线响应无效');
-  const rows=raw.map(x=>({t:Number(x[0]),end:Number(x[0])+step,o:Number(x[1]),h:Number(x[2]),l:Number(x[3]),c:Number(x[4]),v:Number(x[5])})).filter(x=>x.end<=end).sort((a,b)=>a.t-b.t);
+  const rows=raw.map(x=>({t:Number(x[0]),end:Number(x[0])+step,o:Number(x[1]),h:Number(x[2]),l:Number(x[3]),c:Number(x[4]),v:Number(x[5]),quote:x[7]==null?null:Number(x[7]),buyQuote:x[10]==null?null:Number(x[10])})).filter(x=>x.end<=end).sort((a,b)=>a.t-b.t);
   if(rows.length<min||rows.some((b,i)=>![b.t,b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)||b.l<=0||b.h<Math.max(b.o,b.c)||b.l>Math.min(b.o,b.c)||b.v<0||(i&&b.t!==rows[i-1].end))||rows.at(-1).end!==Math.floor(end/step)*step)throw Error('历史K线不足、过期或不连续');
   return rows;
 }
@@ -2010,6 +2010,64 @@ function classifyStructure(daily,four,hour,main,five){
   const support=lo(four.slice(-20,-1)),resistance=hi(four.slice(-20,-1));
   return {stage,trend,reason,compressed,localAligned,wickRisk,volumeRatio,atr,support,resistance,boxHigh,boxLow,matched:[1,2,4].includes(stage)};
 }
+// V10.1: experimental historical checks only; no live orders or extra exchange requests.
+const STRUCTURE_CHECK_NAMES=['retest','stability','trend','volume','vwap','cvd','atr','space'];
+const STRUCTURE_HORIZONS=[10,15,30,45,60];
+const STRUCTURE_COST=.0014; // illustrative 0.10% round-trip fees + 0.04% round-trip slippage.
+function structureConfirmations(r,h,f,m,five,cut){
+  const side=r.trend==='历史上行结构'?1:r.trend==='历史下行结构'?-1:0;
+  const unknown=Object.fromEntries(STRUCTURE_CHECK_NAMES.map(k=>[k,null]));
+  if(!r.matched||!side||!Number.isFinite(r.atr)||r.atr<=0)return unknown;
+  const entry=m.at(-1).c,atr=r.atr,level=side===1?r.boxHigh:r.boxLow;
+  const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+  const ema=(a,n)=>a.slice(1).reduce((p,x)=>p+2/(n+1)*(x.c-p),a[0].c);
+  const last=five.slice(-3);
+  // Require a break, retest and later close, all before or at the historical cutoff.
+  const broke=b=>side*(b.c-level)>0;
+  const retest=last.length===3&&broke(last[0])&&broke(last[1])&&broke(last[2])&&(side===1?last[1].l<=level+.2*atr:last[1].h>=level-.2*atr)&&side*(last[2].c-last[1].c)>0;
+  const stability=last.length===3&&last.every(b=>broke(b))&&side*(last[2].c-last[0].c)>0;
+  const trend=h.length>=50&&f.length>=50?side*(ema(h,20)-ema(h,50))>0&&side*(ema(f,20)-ema(f,50))>0:null;
+  const base=mean(five.slice(-23,-3).map(b=>b.v));
+  const volume=base>0?last.filter(b=>b.v>=1.2*base).length>=2:null;
+  const dayStart=Math.floor((cut-1)/86400000)*86400000,day=m.filter(b=>b.t>=dayStart);
+  const completeDay=day.length>0&&day[0].t===dayStart&&day.at(-1).end===cut;
+  const dayVol=day.reduce((s,b)=>s+b.v,0);
+  const vwap=completeDay&&dayVol>0&&day.every(b=>Number.isFinite(b.quote)&&b.quote>=0)?day.reduce((s,b)=>s+b.quote,0)/dayVol:null;
+  const cvd=last.every(b=>Number.isFinite(b.quote)&&Number.isFinite(b.buyQuote)&&b.quote>=0&&b.buyQuote>=0&&b.buyQuote<=b.quote)&&last.some(b=>b.quote>0)?side*last.reduce((s,b)=>s+2*b.buyQuote-b.quote,0)>0:null;
+  const atrRatio=atr/entry,atrOk=atrRatio>=.001&&atrRatio<=.03;
+  const risk=side*(entry-(side===1?r.boxLow:r.boxHigh)),room=side*((side===1?r.resistance:r.support)-entry);
+  const space=risk>0&&room>=1.5*risk;
+  return {retest,stability,trend,volume,vwap:vwap===null?null:side*(entry-vwap)>0,cvd,atr:atrOk,space};
+}
+function structureGroups(r,checks){
+  return {A:!!r.matched,B:!!r.matched&&checks.retest===true,C:!!r.matched&&checks.trend===true&&checks.volume===true,D:!!r.matched&&STRUCTURE_CHECK_NAMES.every(k=>checks[k]===true)};
+}
+function structureHistoricalReturns(example,side,entry,future){
+  if(!example||!side)return null;
+  return STRUCTURE_HORIZONS.map(minutes=>{
+    const bars=future.slice(0,minutes/5);let kind='timeout',exit=bars.at(-1).c;
+    for(const b of bars){
+      if(side*(b.o-example.stop)<=0){kind='stop';exit=b.o;break;}
+      if(side*(b.o-example.target)>=0){kind='target';exit=example.target;break;}
+      const t=side===1?b.h>=example.target:b.l<=example.target,sl=side===1?b.l<=example.stop:b.h>=example.stop;
+      if(t&&sl){kind='ambiguous';exit=null;break;}
+      if(t||sl){kind=t?'target':'stop';exit=t?example.target:example.stop;break;}
+    }
+    return {minutes,kind,net:exit===null?null:side*(exit/entry-1)-STRUCTURE_COST};
+  });
+}
+function structureGroupStats(rows){
+  const groups={};
+  for(const id of ['A','B','C','D']){
+    const selected=rows.filter(r=>r.groups?.[id]===true);
+    groups[id]={matched:selected.length,missingPrice:selected.filter(r=>!r.researchReturns).length,horizons:STRUCTURE_HORIZONS.map(minutes=>{
+      const records=selected.flatMap(r=>r.researchReturns?.filter(v=>v.minutes===minutes)||[]);
+      const valid=records.filter(v=>Number.isFinite(v.net)),wins=valid.filter(v=>v.net>0).length;
+      return {minutes,n:valid.length,wins,winRate:valid.length?wins/valid.length:null,meanNet:valid.length?valid.reduce((s,v)=>s+v.net,0)/valid.length:null,target:records.filter(v=>v.kind==='target').length,stop:records.filter(v=>v.kind==='stop').length,timeout:records.filter(v=>v.kind==='timeout').length,ambiguous:records.filter(v=>v.kind==='ambiguous').length};
+    })};
+  }
+  return groups;
+}
 function settledStructureStudy(raw,cut){
   const minute=60000;
   const d=structureBars(raw['1d'],1440*minute,cut,30),f=structureBars(raw['4h'],240*minute,cut,40),h=structureBars(raw['1h'],60*minute,cut,40),m=structureBars(raw['15m'],15*minute,cut,40);
@@ -2030,12 +2088,13 @@ function settledStructureStudy(raw,cut){
     example={target,stop:stopLevel,hit:hit||{kind:'timeout',from:60,to:60}};
   }
   const reentered=[1,4].includes(r.stage)&&future.some(b=>direction===1?b.c<=r.boxHigh:direction===-1?b.c>=r.boxLow:false);
-  return {...r,cut,settledThrough:cut+60*minute,entry,outcomes,example,reentered};
+  const checks=structureConfirmations(r,h,f,m,five,cut),groups=structureGroups(r,checks),researchReturns=structureHistoricalReturns(example,direction,entry,future);
+  return {...r,cut,settledThrough:cut+60*minute,entry,outcomes,example,reentered,checks,groups,researchReturns};
 }
 function structureSnapshot(){
   const x=structureState,rows=[...x.rows.values()].filter(r=>r.matched&&r.cut===x.cut).sort((a,b)=>a.symbol.localeCompare(b.symbol));
   const stages={};for(const r of x.rows.values())if(r.cut===x.cut)stages[r.stage]=(stages[r.stage]||0)+1;
-  return {version:'v10-six-stage-history-v1',historical:true,cut:x.cut,cycleDone:x.cycleDone,total:x.total,processed:x.processed,valid:x.rows.size,failed:x.errors.size,busy:x.busy,current:x.current,nextAt:x.nextAt,stages,errors:[...x.errors.entries()].slice(-5).map(([symbol,error])=>({symbol,error})),rows};
+  return {version:'v10-six-stage-history-v1',historical:true,comparison:{cost:STRUCTURE_COST,current:structureGroupStats([...x.rows.values()]),completedCycles:x.completedStudies.length,combined:structureGroupStats(x.completedStudies.flatMap(c=>c.rows))},cut:x.cut,cycleDone:x.cycleDone,total:x.total,processed:x.processed,valid:x.rows.size,failed:x.errors.size,busy:x.busy,current:x.current,nextAt:x.nextAt,stages,errors:[...x.errors.entries()].slice(-5).map(([symbol,error])=>({symbol,error})),rows};
 }
 async function structureStep(){
   const x=structureState;if(stop||!STRUCTURE_ONLY||x.busy)return;
@@ -2057,7 +2116,7 @@ async function structureStep(){
     const result=settledStructureStudy(raw,x.cut);x.rows.set(symbol,{symbol,...result});
     x.nextAt=Date.now()+2000;
   }catch(e){const message=String(e.message||e).slice(0,140);x.errors.set(symbol,message);x.nextAt=Date.now()+(/HTTP (418|429)/.test(message)?300000:5000);}
-  finally{x.processed++;x.busy=false;x.current=null;if(!x.queue.length)x.cycleDone=Date.now();}
+  finally{x.processed++;x.busy=false;x.current=null;if(!x.queue.length){x.cycleDone=Date.now();const last=x.completedStudies.at(-1);if(!last||x.cut-last.cut>=3600000){x.completedStudies.push({cut:x.cut,rows:[...x.rows.values()].filter(r=>r.matched).map(r=>({groups:r.groups,researchReturns:r.researchReturns}))});if(x.completedStudies.length>24)x.completedStudies.shift();}}}
 }
 function startStructureStudy(){if(structureTimer)return;structureTimer=setInterval(()=>void structureStep(),2000);structureTimer.unref?.();}
 function structureCatalogSnapshot(){
