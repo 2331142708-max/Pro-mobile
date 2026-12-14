@@ -2026,7 +2026,7 @@ function structureConfirmations(r,h,f,m,five,cut){
   const broke=b=>side*(b.c-level)>0;
   const retest=last.length===3&&broke(last[0])&&broke(last[1])&&broke(last[2])&&(side===1?last[1].l<=level+.2*atr:last[1].h>=level-.2*atr)&&side*(last[2].c-last[1].c)>0;
   const stability=last.length===3&&last.every(b=>broke(b))&&side*(last[2].c-last[0].c)>0;
-  const trend=side*(ema(h,20)-ema(h,50))>0&&side*(ema(f,20)-ema(f,50))>0;
+  const trend=h.length>=50&&f.length>=50?side*(ema(h,20)-ema(h,50))>0&&side*(ema(f,20)-ema(f,50))>0:null;
   const base=mean(five.slice(-23,-3).map(b=>b.v));
   const volume=base>0?last.filter(b=>b.v>=1.2*base).length>=2:null;
   const dayStart=Math.floor((cut-1)/86400000)*86400000,day=m.filter(b=>b.t>=dayStart);
