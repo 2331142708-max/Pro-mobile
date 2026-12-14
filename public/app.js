@@ -136,8 +136,12 @@
     drawStructureComparison(x);
     const rows=x.rows.filter(r=>(!store.query||r.symbol.toLowerCase().includes(store.query))&&store.exchange!=='coin');
     $('structureNum').textContent=x.rows.length;$('resultsCount').textContent=rows.length+' 个历史案例';
-    const status=x.total===0?'等待合约目录':x.busy?'采集中：'+x.current:x.cycleDone?'本轮结束':x.nextAt>Date.now()?'排队或退避':'等待下一项';
-    $('structureHealth').textContent='已处理 '+x.processed+'/'+x.total+' · 有效 '+x.valid+' · 异常 '+x.failed+' · '+status+(x.cut?' · 历史截点 '+tm(x.cut):'');
+    const now=Number.isFinite(x.serverAt)?x.serverAt:Date.now();
+    const minutes=t=>Number.isFinite(t)&&t>0?Math.max(0,Math.floor((now-t)/60000))+'分钟':'—';
+    const seconds=t=>Number.isFinite(t)&&t>0?Math.max(0,Math.floor((now-t)/1000))+'秒':'—';
+    const status=x.nextAt>now?'退避 '+Math.ceil((x.nextAt-now)/1000)+'秒':x.busy?'采集中：'+x.current:x.backoffReason?x.backoffReason:x.total===0?'等待合约目录':x.cycleDone?(x.nextCut>x.cut?'本轮结束，准备下一轮':'本轮结束，等待新历史截点'):'等待下一项';
+    $('structureHealth').textContent='已处理 '+x.processed+'/'+x.total+' · 有效 '+x.valid+' · 异常 '+x.failed+' · '+status+(x.cut?' · 本轮历史截点 '+tm(x.cut):'');
+    const timing=$('structureTiming');if(timing)timing.textContent='历史截点距今 '+minutes(x.cut)+' · 可用历史截点 '+(x.nextCut?tm(x.nextCut):'—')+' · 本轮已用 '+minutes(x.startedAt)+' · 上次处理距今 '+seconds(x.lastProgressAt)+' · 请求 '+(x.requests??'—')+' · 缓存复用 '+(x.cacheHits??'—')+' · 历史模拟，非实时预测';
     $('structureErrors').textContent=(x.errors||[]).map(v=>v.symbol+'：'+v.error).join('；');
     const ordered=rows.slice().sort((a,b)=>Number(store.pins.has(b.symbol))-Number(store.pins.has(a.symbol)));
     const host=$('structureRows'),signature=[x.cut,store.query,store.exchange,rows.length,store.max,ordered.map(r=>r.symbol+':'+Number(store.favorites.has(r.symbol))+':'+Number(store.pins.has(r.symbol))+':'+(r.reviewGrade?.grade||'wait')+':'+(r.reviewGrade?.passed??'-')).join(',')].join('|');if(signature===structureSignature&&host.childNodes.length)return;structureSignature=signature;host.replaceChildren();
@@ -151,7 +155,7 @@
       star.type=pin.type='button';star.setAttribute('aria-label',store.favorites.has(r.symbol)?'取消自选':'加入自选');pin.setAttribute('aria-label',store.pins.has(r.symbol)?'取消置顶':'蓝色置顶');
       star.onclick=()=>{if(validMarketKey(r.symbol))toggleFavorite(r.symbol);};pin.onclick=()=>{if(validMarketKey(r.symbol))togglePin(r.symbol);};
       name.append(sym,star,pin);main.append(name,make('div','v10-meta','币安U本位 · 已结束研究'));
-      const side=make('div','v10-side');side.append(make('strong','v10-quote',hp(r.entry)),make('div','v10-meta','历史截点 '+tm(r.cut)));
+      const side=make('div','v10-side');side.append(make('strong','v10-quote',hp(r.entry)),make('div','v10-meta','历史截点 '+tm(r.cut)));if(Number.isFinite(r.computedAt))side.append(make('div','v10-meta','后台计算 '+tm(r.computedAt)));
       const body=make('div','v10-body'),headline=make('div','v10-headline','历史结构 · '+r.trend+' · '+r.stage+' '+stageNames[r.stage]);body.append(headline);
       const grade=r.reviewGrade;
       const gradeLabel=grade?.grade==='medium'?'历史模拟 · 中仓组':grade?.grade==='light'?'历史模拟 · 轻仓组':'等待 · 历史研究';
